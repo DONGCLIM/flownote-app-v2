@@ -150,6 +150,7 @@ describe('체험 → 새 카카오 회원 옮기기', () => {
 
     // 받는 쪽은 카카오 회원 (커스텀 토큰 → provider 가 'custom').
     const K = 'kakao:98765';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     const out = await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -169,6 +170,7 @@ describe('체험 → 새 카카오 회원 옮기기', () => {
     const guest = await newAnon();
     await seedGuest(guest.uid, 2);
     const K = 'kakao:5555';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
 
     await migrate.run({
       guestIdToken: guest.idToken,
@@ -190,6 +192,7 @@ describe('체험 → 새 카카오 회원 옮기기', () => {
     const guest = await newAnon();
     await seedGuest(guest.uid, 2);
     const K = 'kakao:1';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -212,6 +215,7 @@ describe('체험 → 새 카카오 회원 옮기기', () => {
     const guest = await newAnon();
     await seedGuest(guest.uid, 3);
     const K = 'kakao:2';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -230,6 +234,7 @@ describe('체험 → 새 카카오 회원 옮기기', () => {
     const guest = await newAnon();
     await seedGuest(guest.uid, 1);
     const K = 'kakao:3';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -246,6 +251,7 @@ describe('체험 → 새 카카오 회원 옮기기', () => {
     const guest = await newAnon();
     await seedGuest(guest.uid, 5);
     const K = 'kakao:4';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -394,6 +400,7 @@ describe('🔴 중복 검사 지문', () => {
     });
 
     const K = 'kakao:fp1';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -424,6 +431,7 @@ describe('🔴 중복 검사 지문', () => {
     });
 
     const K = 'kakao:fp2';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -482,6 +490,7 @@ describe('같은 요청을 두 번 보내도 안전하다', () => {
     const guest = await newAnon();
     await seedGuest(guest.uid, 5);
     const K = 'kakao:6';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     const call = () => migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -505,6 +514,7 @@ describe('같은 요청을 두 번 보내도 안전하다', () => {
     const guest = await newAnon();
     await seedGuest(guest.uid, 5);
     const K = 'kakao:7';
+    await auth.createUser({ uid: K });   // 새 회원 — 지금 생겼다
     await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: K,
@@ -535,6 +545,7 @@ describe('🔴 다른 회원에게 옮겨지지 않는다', () => {
     await db.doc(`users/${C}/receipts/c1`).set({ id: 'c1', storeName: '제3자' });
 
     const B = 'kakao:caller';
+    await auth.createUser({ uid: B });   // 새 회원
     const out = await migrate.run({
       guestIdToken: guest.idToken,
       callerUid: B,
