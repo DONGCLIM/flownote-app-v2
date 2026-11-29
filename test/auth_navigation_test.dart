@@ -107,6 +107,7 @@ void main() {
 
   _k195GuestLink();
   _k195GuestMigrate();
+  _k192GuestSignUp();
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -416,11 +417,13 @@ void _k195GuestMigrate() {
       expect(mv, contains('adoptGuestBox'));
       expect(mv, contains('pushAllToCloud'));
       expect(mv, contains('clearAfterSignUp'));
-      expect(mv, contains('_afterSignUpWithCount'));
+      // 2026-11-29 사장님 지시 — 팝업이 아니라 **닫을 수 있는
+      //    안내 줄**로 바뀌었다. 0장이면 아무것도 안 뜨다.
+      expect(mv, contains('raiseSavedNotice(r.receipts)'));
       // 안내 문구에 장수가 들어간다.
-      final a = s.substring(s.indexOf('Future<void> _afterSignUpWithCount'));
-      expect(a, contains(r"가입 완료! 찍어둔 영수증 $n장이 저장됐어요"));
-      expect(a, contains('AddToHomeSheet.open'));   // → 바탕화면 설치 안내
+      final saved = read('lib/widgets/fn_guest_banner.dart');
+      expect(saved, contains(
+          r'체험으로 찍은 영수증 ${g.noticeCount}장이 내 계정에 저장됐어요.'));
     });
 
     test('🔴 가입 동의 절차는 기존 카카오 로그인이 그대로 한다', () {
@@ -464,7 +467,7 @@ void _k195GuestMigrate() {
       // 닫을 수 있어야 한다.
       expect(banner, contains('dismissSkipNotice'));
       // 🔴 새로 가입한 분에게는 안 뜬다 — 켜는 자리가 이 갈래 하나뿐이다.
-      expect('raiseSkipNotice()'.allMatches(s).length, 1);
+      expect('raiseSkipNotice('.allMatches(s).length, 1);
       // 🔴 기기 상자를 복사하면 남의 장부에 체험 영수증이 섞인다.
       expect(sk, isNot(contains('adoptGuestBox')));
       expect(sk, isNot(contains('pushAllToCloud')));
@@ -500,7 +503,7 @@ void _k195GuestMigrate() {
     test('🔴 [다시 시도] 를 드리고, 누르면 한 번 더 간다', () {
       final s = read('lib/widgets/fn_signup_sheet.dart');
       final fl = s.substring(s.indexOf('case GuestMigrateStatus.failed:'),
-          s.indexOf('/// 옮긴 장수를 넣은'));
+          s.indexOf('Future<void> _askSignInInstead'));
       expect(fl, contains('체험 영수증을 옮기지 못했어요.'));
       expect(fl, contains("confirmLabel: '다시 시도'"));
       expect(fl, contains('await fnRunGuestMigration(context)'));
@@ -622,6 +625,212 @@ void _k195GuestMigrate() {
       // 🔴 원본을 지우는 코드가 없어야 한다.
       expect(body, isNot(contains('deleteBoxFromDisk')));
       expect(body, isNot(contains('.clear()')));
+    });
+  });
+}
+
+// ──────────────────────────────────────────────────────────────────
+//  #192 게스트 → 가입 이관 (2026-11-29 사장님 지시)
+//
+//  지시하신 네 가지를 그대로 못으로 박는다.
+//    ① 게스트 → 이메일 새 가입 — 같은 uid, 영수증 그대로, 띄 사라짐, "N장" 안내
+//    ② 게스트 → 카카오 새 가입 — 옆겨짐, "N장" 안내
+//    ③ 게스트 → 원래 있던 회원 로그인 — "옆겨지지 않아요" 안내
+//    ④ 재접속 시 같은 게스트 유지 / 5장 쓴 게스트는 날짜를 넘겨도 0장
+// ──────────────────────────────────────────────────────────────────
+void _k192GuestSignUp() {
+  String read(String p) => File(p).readAsStringSync();
+
+  tearDown(() {
+    GuestService.debugIsGuest = null;
+    GuestService.instance.setForTest();
+  });
+
+  // ── ① 이메일 새 가입 ────────────────────────────────
+  group('#192 게스트 → 이메일 새 가입', () {
+    test('🔴 진짜 가입 화면이 게스트면 link 로 붙인다 (uid 가 그대로)', () {
+      // 🔴 이 분기가 없어서 이관이 통째로 깨져 있었다. 진짜 가입
+      //    경로는 `SignupPasswordDsScreen` 이다 — 안 쓰는 옆 화면이
+      //    아니다.
+      final s = read('lib/screens/ds/signup_password_ds_screen.dart');
+      final f = s.substring(s.indexOf('Future<void> _verify() async {'));
+      final guard = f.indexOf('if (GuestService.instance.isGuest)');
+      final signUp = f.indexOf('await auth.signUp(');
+      expect(guard, greaterThan(0),
+          reason: '게스트 분기가 진짜 가입 화면에 없다');
+      expect(signUp, greaterThan(guard),
+          reason: '회원은 예전 signUp() 으로 그대로 가야 한다');
+      final branch = f.substring(guard, signUp);
+      expect(branch, contains('GuestLinkMethod.email'));
+      // 연결은 linkWithCredential 로 한다 = uid 가 바뀜지 않는다.
+      final a = read('lib/services/auth_service.dart');
+      final le = a.substring(a.indexOf('Future<User> linkGuestWithEmail'),
+          a.indexOf('Object _linkFailure'));
+      expect(le, contains('linkWithCredential'));
+      expect(le, isNot(contains('createUserWithEmailAndPassword')));
+    });
+
+    test('🔴 연결했으니 서버로 옆기지 않는다 (영수증은 이미 내 것)', () {
+      final s = read('lib/screens/ds/signup_password_ds_screen.dart');
+      final f = s.substring(s.indexOf('Future<void> _verify() async {'));
+      final branch = f.substring(f.indexOf('if (GuestService.instance.isGuest)'),
+          f.indexOf('await auth.signUp('));
+      // uid 가 그대로라 서버 함수를 부를 일이 없다.
+      expect(branch, isNot(contains('fnRunGuestMigration')));
+      expect(branch, isNot(contains('fnRememberGuest')));
+      // 기기 상자도 그대로 — 옮길 것이 없다.
+      expect(branch, isNot(contains('adoptGuestBox')));
+    });
+
+    test('🔴 가입 직후 띄가 사라지고 "N장 저장됐어요" 가 뜨다', () {
+      final s = read('lib/screens/ds/signup_password_ds_screen.dart');
+      final ok = s.substring(s.indexOf('case GuestLinkResult.ok:'),
+          s.indexOf('case GuestLinkResult.conflict:'));
+      expect(ok, contains('clearAfterSignUp()'));      // 띄가 바로 사라진다
+      expect(ok, contains('raiseSavedNotice('));       // 안내 줄
+      expect(ok, contains('allReceipts.length'));      // N = 지금 가진 장수
+    });
+
+    test('🔴 가입을 마치면 isGuest 가 곰바로 false 다', () {
+      // 🔴 Firebase 는 연결 직후 `isAnonymous` 를 한 박자 늦게
+      //    바꾼다. 그 사이에 체험 띄가 남아 "가입이 안 됐나" 하신다.
+      final g = GuestService.instance;
+      g.setForTest(scans: 3);
+      GuestService.debugIsGuest = null;               // 진짜 갈래를 본다
+      g.clearAfterSignUp();
+      expect(g.isGuest, isFalse);
+      expect(g.scans, 0);
+      g.resetSignedUpForNewSession();                 // 로그아웃하면 되돌린다
+    });
+  });
+
+  // ── ② 카카오 새 가입 ──────────────────────────────
+  group('#192 게스트 → 카카오 새 가입', () {
+    test('🔴 옮겨지면 "N장 저장됐어요" 안내를 켜고 팝업은 안 띄운다', () {
+      final s = read('lib/widgets/fn_signup_sheet.dart');
+      final mv = s.substring(s.indexOf('case GuestMigrateStatus.moved:'),
+          s.indexOf('case GuestMigrateStatus.skippedExisting:'));
+      expect(mv, contains('raiseSavedNotice(r.receipts)'));
+      // 🔴 사장님 지시 — 팝업이 아니라 줄이다.
+      expect(mv, isNot(contains('showFnAlert')));
+      // 기기 상자까지 옮기고 클라우드로 올린다.
+      expect(mv, contains('adoptGuestBox'));
+      expect(mv, contains('pushAllToCloud'));
+    });
+
+    test('🔴 안내 줄에 장수가 들어가고 닫을 수 있다', () {
+      final b = read('lib/widgets/fn_guest_banner.dart');
+      expect(b, contains(
+          r'체험으로 찍은 영수증 ${g.noticeCount}장이 내 계정에 저장됐어요.'));
+      expect(b, contains('dismissSkipNotice'));
+    });
+
+    test('🔴 체험 영수증이 0장이면 아무 안내도 안 뜨다', () {
+      final g = GuestService.instance;
+      g.setForTest();
+      g.raiseSavedNotice(0);
+      expect(g.noticeKind, GuestNoticeKind.none);
+      g.raiseSkipNotice(0);
+      expect(g.noticeKind, GuestNoticeKind.none);
+      // 1장 이상이면 뜨다.
+      g.raiseSavedNotice(3);
+      expect(g.noticeKind, GuestNoticeKind.saved);
+      expect(g.noticeCount, 3);
+      g.dismissSkipNotice();
+      expect(g.noticeKind, GuestNoticeKind.none);
+    });
+  });
+
+  // ── ③ 원래 있던 회원 로그인 ───────────────────────
+  group('#192 게스트 → 원래 있던 회원 로그인', () {
+    test('🔴 "옆겨지지 않아요" 안내만 띄우고 회원 데이터는 손대지 않는다', () {
+      final s = read('lib/widgets/fn_signup_sheet.dart');
+      final sk = s.substring(s.indexOf('case GuestMigrateStatus.skippedExisting:'),
+          s.indexOf('case GuestMigrateStatus.failed:'));
+      expect(sk, contains('raiseSkipNotice(r.guestReceipts)'));
+      // 🔴 남의 장부에 체험 영수증을 섮지 않는다.
+      expect(sk, isNot(contains('adoptGuestBox')));
+      expect(sk, isNot(contains('pushAllToCloud')));
+      // 체험 데이터도 안 지운다.
+      expect(sk, isNot(contains('clearAfterSignUp')));
+    });
+
+    test('🔴 안내 문구가 지시하신 그대로다', () {
+      final b = read('lib/widgets/fn_guest_banner.dart');
+      expect(b, contains('체험으로 찍은 영수증은 기존 계정으로 옮겨지지 않아요.'));
+      expect(b, contains('필요한 영수증은 다시 스캔해 주세요.'));
+    });
+
+    test('🔴 "기존 회원" 판단은 영수증 유무가 아니라 계정 생성 시각이다', () {
+      // 🔴 영수증 유무로 보면, 카카오 새 가입 직후 restoreFromCloud 가
+      //    돌아 영수증이 생기면 새 회원을 기존 회원으로 오판한다.
+      final js = read('functions/migrate_guest_data.js');
+      expect(js, contains('function isExistingByTime('));
+      expect(js, contains('async function isExistingMember('));
+      expect(js, contains('if (await isExistingMember(guestUid, targetUid))'));
+      // 영수증 유무로 판단하던 예전 호출은 사라졌다.
+      expect(js, isNot(contains('if (await targetHasReceipts(targetUid))')));
+      // 시각을 모르면 안전하게 기존 회원으로 본다.
+      expect(js, contains('NEW_MEMBER_GRACE_MS'));
+    });
+  });
+
+  // ── ④ 재접속 / 한도 ────────────────────────────────
+  group('#192 재접속 — 같은 게스트를 그대로 쓴다', () {
+    test('🔴 저장된 세션이 복원될 때까지 기다렸다가 정한다', () {
+      // 🔴 웹에서 `currentUser` 는 바로 값을 주지 않는다. IndexedDB
+      //    에서 토큰을 읽는 동안 null 이라, 그 사이에
+      //    `signInAnonymously()` 를 부르면 **새 체험 계정이 또 생긴다.**
+      //    이것이 "올 때마다 새 게스트" 의 진짜 원인이었다.
+      final a = read('lib/services/auth_service.dart');
+      expect(a, contains('Future<User?> waitForRestore() async {'));
+      final w = a.substring(a.indexOf('Future<User?> waitForRestore'));
+      expect(w.substring(0, w.indexOf('\n  }')),
+          contains('authStateChanges()'));
+      // 무한정 기다리지 않는다.
+      expect(w, contains('timeout(const Duration(seconds: 5))'));
+
+      // 앱이 시작할 때 **게스트로 들어가기 전에** 부른다.
+      final m = read('lib/main.dart');
+      final wait = m.indexOf('await AuthService.instance.waitForRestore();');
+      final enter = m.indexOf('GuestService.instance.enterAsGuest()');
+      expect(wait, greaterThan(0), reason: '복원을 기다리지 않고 들어간다');
+      expect(enter, greaterThan(wait),
+          reason: '복원 전에 게스트로 들어가면 새 계정이 생긴다');
+    });
+
+    test('🔴 이미 계정이 있으면 signInAnonymously 를 다시 부르지 않는다', () {
+      final g = read('lib/services/guest_service.dart');
+      final f = g.substring(g.indexOf('Future<bool> enterAsGuest() async {'));
+      final body = f.substring(0, f.indexOf('\n  }'));
+      final guard = body.indexOf('if (auth.currentUser != null) return false;');
+      final call = body.indexOf('signInAnonymously()');
+      expect(guard, greaterThan(0), reason: '기존 계정 빗장이 없다');
+      expect(call, greaterThan(guard),
+          reason: '빗장보다 먼저 부르면 새 게스트가 생긴다');
+      // 익명 로그인을 부르는 자리는 여기 하나뿐이다.
+      expect('await FirebaseAuth.instance.signInAnonymously()'.allMatches(g).length, 1);
+    });
+
+    test('🔴 게스트 한도는 한 명당 총 5장 — 날짜가 바뀜어도 다시 안 채워진다', () {
+      final g = GuestService.instance;
+      expect(GuestService.scanMax, 5);
+
+      GuestService.debugIsGuest = true;
+      g.setForTest(scans: 5);
+      expect(g.scansLeft, 0);
+      expect(g.canScan, isFalse);
+
+      // 🔴 회산에 날짜가 끼지 않는다. 서버에도 uid 당 누적 값
+      //    하나만 적는다 — `users/{uid}/usage/counters.scans`.
+      final src = read('lib/services/guest_service.dart');
+      final usage = src.substring(src.indexOf('DocumentReference<Map<String, dynamic>>? _usageRef()'),
+          src.indexOf('Future<bool> countScan()'));
+      expect(usage, isNot(contains('DateTime')));
+      expect(usage, isNot(contains('today')));
+      final count = src.substring(src.indexOf('Future<bool> countScan() async {'));
+      expect(count.substring(0, count.indexOf('\n  }')),
+          contains('FieldValue.increment(1)'));
     });
   });
 }

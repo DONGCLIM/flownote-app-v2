@@ -8,6 +8,7 @@ import '../../design/fn_tab_intent.dart';
 import '../../design/fn_fit.dart';
 import '../../design/fn_tokens.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/receipt_provider.dart';
 import 'auth_ds_screens.dart';
 import 'signup_email_ds_screen.dart';
 import '../../services/firebase_status.dart';
@@ -182,6 +183,38 @@ class _SplashDsScreenState extends State<SplashDsScreen> {
     //    돌아오므로, 아래 로그인 줄은 **지금과 똑같이** 돈다.
     final wasGuest = GuestService.instance.isGuest;
     if (wasGuest) await fnRememberGuest();
+
+    // 🔴 구글·애플은 체험 중이면 **연결(link)** 한다. uid 가 그대로라
+    //    찍어 둔 영수증이 그 자리에 남는다 — 옮길 필요조차 없다.
+    //    (카카오는 커스텀 토큰이라 붙일 수 없어 로그인 뒤 서버가 옮긴다)
+    if (wasGuest && (s == _Sns.google || s == _Sns.apple)) {
+      final method =
+          s == _Sns.google ? GuestLinkMethod.google : GuestLinkMethod.apple;
+      final r = await auth.linkGuestTo(method);
+      if (!mounted) return;
+      setState(() => _busy = false);
+
+      switch (r) {
+        case GuestLinkResult.ok:
+          final n = context.read<ReceiptProvider>().allReceipts.length;
+          GuestService.instance.clearAfterSignUp();   // 띠가 바로 사라진다
+          GuestService.instance.raiseSavedNotice(n);  // 0장이면 안 뜬다
+          _leaveAfterSuccess();
+        case GuestLinkResult.conflict:
+          // 이미 그 구글 계정으로 가입하신 적이 있다. 말없이 로그인하지
+          // 않고 여쭌 뒤, 고르시면 기존 회원으로 들어간다.
+          await fnLinkGuestAccount(context, method);
+        case GuestLinkResult.cancelled:
+          break;
+        case GuestLinkResult.failed:
+          final msg = auth.error;
+          if (msg != null) {
+            showFnToast(context, msg, type: FnToastType.error);
+            auth.clearError();
+          }
+      }
+      return;
+    }
 
     final ok = switch (s) {
       _Sns.kakao => await auth.signInWithKakao(),

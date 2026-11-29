@@ -59,6 +59,44 @@ class AuthService {
   Stream<User?> get authStateChanges =>
       isAvailable ? _auth!.authStateChanges() : const Stream<User?>.empty();
 
+  /// 저장된 세션이 **복원될 때까지** 기다린다. 앱 시작 때 한 번 부른다.
+  ///
+  /// ## 🔴 이게 없어서 올 때마다 새 체험 계정이 생겼다
+  ///
+  /// 웹에서 `FirebaseAuth.instance.currentUser` 는 **바로 값을 주지
+  /// 않는다.** 브라우저 저장소(IndexedDB)에서 토큰을 읽어 오는 동안은
+  /// `null` 이고, 다 읽고 나서야 사용자가 채워진다.
+  ///
+  /// 그런데 앱 시작 코드는 그 전에 `currentUser` 를 읽어 버렸다.
+  ///
+  /// ```
+  ///   앱 시작 → currentUser == null  (아직 복원 중!)
+  ///          → "로그인 안 됐네" → signInAnonymously()
+  ///          → **새 체험 계정이 또 생긴다**  ← 어제 찍은 5장과 영영 작별
+  /// ```
+  ///
+  /// 그래서 올 때마다 uid 가 바뀌고, 체험 5장도 매번 새로 채워졌다.
+  /// 이 함수는 첫 상태 신호가 올 때까지 기다렸다가 돌아온다.
+  ///
+  /// 🔴 **무한정 기다리지 않는다.** 인터넷이 끊겼거나 저장소가 막히면
+  ///    신호가 안 올 수 있다. 그때는 앱이 멈추는 것보다 로그인 화면이
+  ///    뜨는 편이 낫다 — 5초에서 끊고 돌아온다.
+  Future<User?> waitForRestore() async {
+    if (!isAvailable) return null;
+    // 이미 복원돼 있으면 기다릴 것이 없다.
+    final now = _auth!.currentUser;
+    if (now != null) return now;
+    try {
+      return await _auth!
+          .authStateChanges()
+          .first
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // 시간이 지났거나 오류다. 지금 값을 그대로 쓴다(대개 null).
+      return _auth!.currentUser;
+    }
+  }
+
   // ──────────────────────────────────────────────────────────
   // 이메일 / 비밀번호
   // ──────────────────────────────────────────────────────────

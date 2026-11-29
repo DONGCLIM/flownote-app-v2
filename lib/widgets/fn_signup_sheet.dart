@@ -160,10 +160,11 @@ Future<void> fnRunGuestMigration(BuildContext context) async {
       try {
         await receipts.pushAllToCloud();
       } catch (_) {/* 다음 실행의 자동 동기화가 마저 한다 */}
-      // ③ 체험 카운터는 이제 뜻이 없다.
+      // ③ 체험 카운터는 이제 뜻이 없다. 게스트 상태도 바로 해제되어
+      //    상단 체험 띠가 즉시 사라진다.
       GuestService.instance.clearAfterSignUp();
-      if (!context.mounted) return;
-      await _afterSignUpWithCount(context, r.receipts);
+      // ④ 안내는 **닫을 수 있는 줄**로. 0장이면 아무것도 안 뜬다.
+      GuestService.instance.raiseSavedNotice(r.receipts);
 
     case GuestMigrateStatus.skippedExisting:
       // 🔴 Hive 복사도 하지 않는다. 남의 장부에 체험 영수증이 섞인다.
@@ -174,7 +175,7 @@ Future<void> fnRunGuestMigration(BuildContext context) async {
       //
       // 🔴 **새로 가입하신 분에게는 절대 안 뜬다.** 이 갈래(서버가
       //    "기존 회원이라 안 옮겼다" 고 답한 경우)에서만 켠다.
-      GuestService.instance.raiseSkipNotice();
+      GuestService.instance.raiseSkipNotice(r.guestReceipts);
 
     case GuestMigrateStatus.failed:
       final again = await showFnAlert(
@@ -190,22 +191,6 @@ Future<void> fnRunGuestMigration(BuildContext context) async {
   }
 }
 
-/// 옮긴 장수를 넣은 '가입 완료' 안내.
-///
-/// 🔴 기존 [_afterSignUp] 은 그대로 둔다. 구글·애플·이메일은 uid 가
-///    유지돼서 옮길 것이 없고, 장수를 말할 일도 없다.
-Future<void> _afterSignUpWithCount(BuildContext context, int n) async {
-  final go = await showFnAlert(
-    context,
-    title: '가입 완료! 찍어둔 영수증 $n장이 저장됐어요',
-    message: '바탕화면에 설치해 두면 다음부터 앱처럼 바로 열려요.',
-    confirmLabel: '설치 안내 보기',
-    cancelLabel: '나중에',
-    icon: Icons.check_circle_rounded,
-  );
-  if (!go || !context.mounted) return;
-  await AddToHomeSheet.open(context);
-}
 
 /// "이미 가입된 계정이에요" — 바로 로그인하지 않고 여쭙는다.
 ///

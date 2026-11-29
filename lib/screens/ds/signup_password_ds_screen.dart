@@ -8,6 +8,9 @@ import '../../design/fn_feedback.dart';
 import '../../design/fn_sheet.dart';
 import '../../design/fn_shell.dart';
 import '../../providers/auth_provider.dart';
+import '../../widgets/fn_signup_sheet.dart';
+import '../../services/guest_service.dart';
+import '../../providers/receipt_provider.dart';
 import 'legal_doc_ds_screen.dart';
 import '../../design/fn_signup_tokens.dart';
 import 'biz_signup_ds_screens.dart';
@@ -264,6 +267,58 @@ class SignupVerifyDsScreenState extends State<SignupVerifyDsScreen> {
 
     setState(() => _busy = true);
     final auth = context.read<AuthProvider>();
+
+    // 🔴 체험 중이면 **새 계정을 만들지 않고 붙인다.** (#192)
+    //
+    //    `signUp()` 은 `createUserWithEmailAndPassword` 라 **새 uid** 를
+    //    만든다. 체험으로 찍어 둔 영수증은 `users/{지금 uid}` 아래 있으니
+    //    새 uid 가 되는 순간 눈앞에서 사라진 것처럼 보인다.
+    //
+    //    `linkGuestTo()` 는 `linkWithCredential` 로 **uid 를 그대로 두고**
+    //    이메일만 붙인 뒤, 그 다음은 기존 가입과 똑같은 절차(동의 기록 ·
+    //    users 문서 생성)를 밟는다.
+    //
+    // 🔴 이 분기가 **진짜 가입 경로에 없어서** 이관이 통째로 깨져 있었다.
+    //    같은 코드가 안 쓰는 옛 화면(`auth_ds_screens.dart`)에만 있었다.
+    //
+    // 🔴 가입하신 분은 `isGuest` 가 false 라 이 if 를 지나쳐 예전
+    //    `signUp()` 으로 그대로 간다 — 회원 흐름은 한 줄도 안 바뀐다.
+    if (GuestService.instance.isGuest) {
+      final r = await auth.linkGuestTo(
+        GuestLinkMethod.email,
+        email: widget.email,
+        password: widget.password,
+        displayName: widget.email.split('@').first,
+      );
+      if (!mounted) return;
+      setState(() => _busy = false);
+
+      switch (r) {
+        case GuestLinkResult.ok:
+          // 🔴 붙였으니 uid 가 그대로다 — 영수증은 이미 내 계정에 있다.
+          //    옮길 것이 없으므로 서버 함수를 부르지 않는다.
+          final n = context.read<ReceiptProvider>().allReceipts.length;
+          GuestService.instance.clearAfterSignUp();   // 띠가 바로 사라진다
+          GuestService.instance.raiseSavedNotice(n);  // 0장이면 안 뜬다
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => SignupDoneDsScreen(email: widget.email),
+            ),
+          );
+        case GuestLinkResult.conflict:
+          // 이미 그 메일로 가입한 적이 있다. 말없이 로그인하지 않는다.
+          await fnLinkGuestAccount(context, GuestLinkMethod.email,
+              email: widget.email, password: widget.password);
+        case GuestLinkResult.cancelled:
+          break;
+        case GuestLinkResult.failed:
+          final msg = auth.error ?? '회원가입에 실패했습니다.';
+          auth.clearError();
+          showFnToast(context, msg, type: FnToastType.error);
+      }
+      return;
+    }
+
     final ok = await auth.signUp(
       email: widget.email,
       // 상호명은 시안에 칸이 없다. 사업자등록증 온보딩에서 받으므로

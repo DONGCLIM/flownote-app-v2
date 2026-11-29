@@ -35,6 +35,18 @@ import 'user_repository.dart';
 /// 🔴 체험 횟수는 **서버**(`users/{uid}/usage/counters`)에 적는다.
 ///    기기(SharedPreferences)에 적으면 앱을 지웠다 깔 때 0 으로 돌아가고
 ///    고칠 수도 있다. 규칙이 1씩·한도까지만 올리도록 지킨다.
+/// 가입 뒤 한 번 띄우는 안내 줄의 종류.
+enum GuestNoticeKind {
+  /// 아무 안내도 하지 않는다.
+  none,
+
+  /// 체험 영수증이 새 계정으로 따라왔다.
+  saved,
+
+  /// 원래 있던 회원이라 옮기지 않았다.
+  skipped,
+}
+
 class GuestService extends ChangeNotifier {
   GuestService._();
   static final GuestService instance = GuestService._();
@@ -123,9 +135,15 @@ class GuestService extends ChangeNotifier {
   ///
   /// 🔴 `isAnonymous` 를 Firebase 가 직접 알려 준다. 우리가 따로 기억하면
   ///    가입한 뒤에도 게스트로 남아 있는 사고가 난다.
-  bool get isGuest =>
-      debugIsGuest ??
-      (AuthService.instance.currentUser?.isAnonymous ?? false);
+  bool get isGuest {
+    final forced = debugIsGuest;
+    if (forced != null) return forced;
+    // 🔴 가입을 마쳤으면 Firebase 가 아직 익명으로 보고하더라도 회원이다.
+    //    (연결 직후 `isAnonymous` 가 한 박자 늦게 바뀐다 — 그 사이에
+    //     체험 띠가 남아 가입하신 분이 "가입이 안 됐나" 하신다)
+    if (_signedUp) return false;
+    return AuthService.instance.currentUser?.isAnonymous ?? false;
+  }
 
   int get scansLeft => (scanMax - _scans).clamp(0, scanMax);
 
@@ -340,25 +358,48 @@ class GuestService extends ChangeNotifier {
 
   // ── "기존 계정이라 안 옮겼어요" 안내 줄 ───────────────────────
 
-  /// 안내 줄을 지금 띄워야 하는가.
+  /// 가입 뒤 한 번 띄우는 안내 줄의 종류.
   ///
-  /// 🔴 **새로 가입하신 분에게는 절대 켜지지 않는다.** 서버가 "기존
-  ///    회원이라 옮기지 않았다"(`skipped`) 고 답했을 때만 켠다.
-  ///    새 회원은 영수증이 그대로 옮겨졌으므로 알릴 것이 없다.
-  bool _skipNotice = false;
-  bool get pendingSkipNotice => _skipNotice;
+  ///   none    — 아무 안내도 하지 않는다 (체험 영수증이 0장이었다)
+  ///   saved   — "체험으로 찍은 영수증 N장이 내 계정에 저장됐어요."
+  ///   skipped — "기존 계정으로 옮겨지지 않아요. 다시 스캔해 주세요."
+  ///
+  /// 🔴 팝업이 아니라 **닫을 수 있는 줄**이다. 가입 직후에 창이 또 뜨면
+  ///    피로하다. 그리는 쪽은 `FnShell` 안의 `FnMigrateNotice`.
+  GuestNoticeKind _notice = GuestNoticeKind.none;
+  int _noticeCount = 0;
 
-  /// 이관이 건너뛰어졌다. 다음 화면에서 한 번 알린다.
-  void raiseSkipNotice() {
-    if (_skipNotice) return;
-    _skipNotice = true;
+  GuestNoticeKind get noticeKind => _notice;
+  int get noticeCount => _noticeCount;
+
+  /// 뒤로 호환용. 기존 코드가 이 이름을 본다.
+  bool get pendingSkipNotice => _notice == GuestNoticeKind.skipped;
+
+  /// **새로 가입**해서 체험 영수증이 따라왔다. (`n` 장)
+  ///
+  /// 🔴 0장이면 아무 안내도 하지 않는다 — 알릴 것이 없다.
+  void raiseSavedNotice(int n) {
+    if (n <= 0) return;
+    _notice = GuestNoticeKind.saved;
+    _noticeCount = n;
+    notifyListeners();
+  }
+
+  /// **원래 있던 회원**으로 로그인해서 옮기지 않았다.
+  ///
+  /// 🔴 체험 영수증이 0장이면 알릴 것이 없다.
+  void raiseSkipNotice([int n = 1]) {
+    if (n <= 0) return;
+    _notice = GuestNoticeKind.skipped;
+    _noticeCount = n;
     notifyListeners();
   }
 
   /// 사장님이 닫으셨다. 다시 띄우지 않는다.
   void dismissSkipNotice() {
-    if (!_skipNotice) return;
-    _skipNotice = false;
+    if (_notice == GuestNoticeKind.none) return;
+    _notice = GuestNoticeKind.none;
+    _noticeCount = 0;
     notifyListeners();
   }
 
@@ -396,11 +437,30 @@ class GuestService extends ChangeNotifier {
   @visibleForTesting
   static void resetMemberSeenForTest() => _memberSeen = false;
 
-  /// 가입이 끝났다. 체험 숫자를 치운다.
+  /// 가입이 끝났다. 체험 숫자를 치우고 **게스트 상태를 바로 해제한다.**
+  ///
+  /// 🔴 `isGuest` 는 Firebase 의 `isAnonymous` 를 본다. 그런데 연결
+  ///    (`linkWithCredential`) 직후에는 그 값이 바로 안 바뀐다 —
+  ///    `currentUser` 객체가 갱신될 때까지 한 박자 늦는다. 그동안
+  ///    가입하신 분에게 **체험 띠가 그대로 보인다.**
+  ///
+  ///    그래서 "가입이 끝났다" 를 우리가 직접 기억한다. 이 값이 켜지면
+  ///    `isGuest` 는 Firebase 와 상관없이 false 다.
   void clearAfterSignUp() {
     _scans = 0;
     _agreed = false;
+    _signedUp = true;
     notifyListeners();
+  }
+
+  /// 가입을 마쳤는가. [isGuest] 가 이 값을 먼저 본다.
+  bool _signedUp = false;
+
+  /// 로그아웃하면 다시 체험할 수 있어야 한다.
+  void resetSignedUpForNewSession() {
+    _signedUp = false;
+    _notice = GuestNoticeKind.none;
+    _noticeCount = 0;
   }
 
   @visibleForTesting
@@ -408,12 +468,14 @@ class GuestService extends ChangeNotifier {
     int scans = 0,
     bool agreed = false,
     bool doneNoticeShown = false,
-    bool skipNotice = false,
+    GuestNoticeKind notice = GuestNoticeKind.none,
+    int noticeCount = 0,
   }) {
     _scans = scans;
     _agreed = agreed;
     _doneNoticeShown = doneNoticeShown;
-    _skipNotice = skipNotice;
+    _notice = notice;
+    _noticeCount = noticeCount;
     _loaded = true;
   }
 }

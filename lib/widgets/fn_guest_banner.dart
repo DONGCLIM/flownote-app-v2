@@ -92,15 +92,19 @@ class FnGuestBanner extends StatelessWidget {
   }
 }
 
-/// 체험 영수증이 **기존 계정으로 옮겨지지 않았을 때** 한 번만 보여 주는 줄.
+/// 가입 뒤 **한 번만** 보여 주는 안내 줄.
 ///
-/// 🔴 팝업이 아니라 **닫을 수 있는 안내 줄**이다. 사장님 지시 —
-///    로그인 직후 팝업이 또 뜨면 피로하다.
+/// 두 가지를 같은 자리에서 그린다. 무엇을 그릴지는
+/// [GuestService.noticeKind] 하나가 정한다.
 ///
-/// 🔴 **새로 가입하신 분에게는 절대 안 뜬다.** 그분들은 영수증이 그대로
-///    옮겨졌으므로 알릴 것이 없다. 띄울지 말지는
-///    [GuestService.pendingSkipNotice] 하나가 정한다 — 서버가 "기존
-///    회원이라 안 옮겼다" 고 답했을 때만 켜진다.
+/// | 종류 | 언제 | 문구 |
+/// |---|---|---|
+/// | `saved`   | 새로 가입(이메일·구글·카카오)해서 체험 영수증이 따라왔다 | "체험으로 찍은 영수증 N장이 내 계정에 저장됐어요." |
+/// | `skipped` | **원래 있던 회원**으로 로그인했다 | "기존 계정으로 옮겨지지 않아요. 다시 스캔해 주세요." |
+/// | `none`    | 체험 영수증이 0장이었다 | 아무것도 안 띄운다 |
+///
+/// 🔴 팝업이 아니라 **닫을 수 있는 줄**이다. 가입 직후 창이 또 뜨면
+///    피로하다는 사장님 지시다.
 class FnMigrateSkippedNotice extends StatefulWidget {
   const FnMigrateSkippedNotice({super.key});
 
@@ -114,27 +118,37 @@ class _FnMigrateSkippedNoticeState extends State<FnMigrateSkippedNotice> {
     return AnimatedBuilder(
       animation: GuestService.instance,
       builder: (context, _) {
-        if (!GuestService.instance.pendingSkipNotice) {
-          return const SizedBox.shrink();
-        }
+        final g = GuestService.instance;
+        final kind = g.noticeKind;
+        if (kind == GuestNoticeKind.none) return const SizedBox.shrink();
+
+        final saved = kind == GuestNoticeKind.saved;
+        final text = saved
+            ? '체험으로 찍은 영수증 ${g.noticeCount}장이 내 계정에 저장됐어요.'
+            : '체험으로 찍은 영수증은 기존 계정으로 옮겨지지 않아요. '
+                '필요한 영수증은 다시 스캔해 주세요.';
+        final bg = saved ? FnDs.positiveBg : FnDs.cautionBg;
+        final fg = saved ? FnDs.positive : FnDs.caution;
+        final icon = saved
+            ? Icons.check_circle_outline_rounded
+            : Icons.info_outline_rounded;
+
         return Container(
           width: double.infinity,
-          color: FnDs.cautionBg,
+          color: bg,
           padding: const EdgeInsets.fromLTRB(FnDs.gapM, 10, 8, 10),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Padding(
-                padding: EdgeInsets.only(top: 1),
-                child: Icon(Icons.info_outline_rounded,
-                    size: 16, color: FnDs.caution),
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(icon, size: 16, color: fg),
               ),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  '체험으로 찍은 영수증은 기존 계정으로 옮겨지지 않아요. '
-                  '필요한 영수증은 다시 스캔해 주세요.',
-                  style: TextStyle(
+                  text,
+                  style: const TextStyle(
                     fontFamily: FnDs.font,
                     fontSize: FnDs.fontXs,
                     height: 1.4,
@@ -145,11 +159,11 @@ class _FnMigrateSkippedNoticeState extends State<FnMigrateSkippedNotice> {
               ),
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: GuestService.instance.dismissSkipNotice,
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  child: Icon(Icons.close_rounded,
-                      size: 16, color: FnDs.caution),
+                onTap: g.dismissSkipNotice,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Icon(Icons.close_rounded, size: 16, color: fg),
                 ),
               ),
             ],

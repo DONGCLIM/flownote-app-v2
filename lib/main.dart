@@ -166,6 +166,14 @@ void main() async {
   // Initialize notification service
   await NotificationService().init();
 
+  // 🔴 **저장된 세션이 복원될 때까지 기다린다.** (#192 — 새 게스트 폭증 원인)
+  //
+  //    웹은 브라우저 저장소에서 토큰을 읽는 데 시간이 걸린다. 그 전에
+  //    `currentUser` 를 읽으면 null 이라, 앱이 "로그인 안 됐네" 하고
+  //    **체험 계정을 또 만들었다.** 올 때마다 uid 가 바뀌니 어제 찍은
+  //    영수증과 영영 작별이고, 체험 5장도 매번 새로 채워졌다.
+  await AuthService.instance.waitForRestore();
+
   // 🔴 이 기기에서 회원으로 로그인한 적이 있는지 먼저 읽는다.
   //    첫 화면을 고르는 데 쓰므로 `authProvider.init()` 보다 앞서야 한다.
   await GuestService.loadMemberSeen();

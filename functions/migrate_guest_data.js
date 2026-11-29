@@ -69,6 +69,32 @@ const MIGRATIONS = 'migrations';
 const MAX_DOCS = 500;
 
 /**
+ * 받는 계정이 체험 계정보다 이만큼 먼저 생겼어도 **새 가입**으로 본다.
+ *
+ * 🔴 카카오는 `kakaoCustomToken` 이 Firebase 계정을 먼저 만들어 두고
+ *    토큰을 내주는 구조라, 체험 계정보다 몇 초 앞설 수 있다. 여유가
+ *    없으면 새로 가입하신 분이 "기존 회원" 으로 찍혀 영수증이 안 옮겨진다.
+ */
+const NEW_MEMBER_GRACE_MS = 10 * 60 * 1000;   // 10분
+
+/**
+ * 받는 계정이 체험 계정보다 **먼저** 생겼는가(= 원래 있던 회원인가).
+ *
+ * 🔴 순수 함수로 빼 두었다. 에뮬레이터는 계정 생성 시각을 과거로
+ *    돌릴 수 없어서, 이 판단만 따로 검사할 길이 필요하다.
+ *
+ * 🔴 둘 중 하나라도 시각을 모르면 **기존 회원으로 본다.** 모르면 안
+ *    옮기는 쪽이 안전하다 — 잘못 옮기면 남의 장부에 영수증이 섞인다.
+ */
+function isExistingByTime(guestCreatedMs, targetCreatedMs,
+  graceMs = NEW_MEMBER_GRACE_MS) {
+  if (!Number.isFinite(guestCreatedMs) || !Number.isFinite(targetCreatedMs)) {
+    return true;
+  }
+  return targetCreatedMs < guestCreatedMs - graceMs;
+}
+
+/**
  * 중복 검사 지문을 이루는 칸. (`receipt_duplicate_service.dart` 의 `ReceiptKey`)
  *
  * 🔴 앱은 지문을 저장하지 않고 이 네 칸에서 계산한다. 하나라도 빠지면
@@ -327,6 +353,49 @@ function createMigrator({ auth, db, bucket, logger }) {
     return !snap.empty;
   }
 
+  /**
+   * 받는 계정이 **이번 가입 전에 이미 있던 회원**인가.
+   *
+   * ## 🔴 왜 영수증 유무로 보면 안 되나
+   *
+   * 예전에는 `targetHasReceipts()` — 받는 쪽에 영수증이 한 장이라도
+   * 있으면 "기존 회원" 으로 봤다. 그런데 카카오로 **새로** 가입하면
+   * 로그인 직후 앱이 회원 문서를 먼저 만들고, 자동 복원
+   * (`restoreFromCloud`)이 돌면서 영수증이 생길 수 있다. 그러면 방금
+   * 가입한 분도 "기존 회원" 으로 잘못 찍혀 **체험 영수증이 안 옮겨진다.**
+   * 사장님이 겪으신 바로 그 증상이다.
+   *
+   * ## 그래서 계정 **생성 시각**으로 본다
+   *
+   * 체험 계정은 가입보다 **먼저** 만들어진다. 받는 계정이 체험 계정보다
+   * 나중에 생겼다면 이번에 새로 만든 계정이다. 반대로 체험 계정보다
+   * 오래됐다면 원래 쓰시던 계정이다. 이건 앱이 무엇을 하든 흔들리지 않는다.
+   *
+   * 🔴 여유를 둔다(`NEW_MEMBER_GRACE_MS`). 카카오는 서버가 계정을 먼저
+   *    만들어 두는 구조라 체험 계정보다 몇 초 앞설 수 있다.
+   *
+   * 🔴 시각을 못 읽으면 **기존 회원으로 본다.** 모르면 안 옮기는 쪽이
+   *    안전하다 — 잘못 옮기면 남의 장부에 영수증이 섞인다.
+   */
+  async function isExistingMember(guestUid, targetUid) {
+    let guestAt;
+    let targetAt;
+    try {
+      const [g, t] = await Promise.all([
+        auth.getUser(guestUid),
+        auth.getUser(targetUid),
+      ]);
+      guestAt = Date.parse((g.metadata && g.metadata.creationTime) || '');
+      targetAt = Date.parse((t.metadata && t.metadata.creationTime) || '');
+    } catch (e) {
+      log.warn('계정 생성 시각을 못 읽음 — 기존 회원으로 본다', {
+        err: String((e && e.message) || e),
+      });
+      return true;
+    }
+    return isExistingByTime(guestAt, targetAt);
+  }
+
   /** 체험 계정의 영수증이 몇 장인가. 안내 문구에 쓴다. */
   async function countGuestReceipts(guestUid) {
     const snap = await db
@@ -381,13 +450,16 @@ function createMigrator({ auth, db, bucket, logger }) {
       // 끊긴 작업이다. 아래에서 이어서 끝낸다(같은 자리에 다시 쓴다).
     }
 
-    // 🔴 **받는 계정이 이미 쓰던 분인가.** 옮기기 **전에** 본다.
+    // 🔴 **받는 계정이 이번 가입 전에 이미 있던 분인가.** 옮기기 전에 본다.
     //
-    //    영수증이 한 장이라도 있으면 섞지 않는다. 같은 영수증을 체험에서도
-    //    찍고 가입 뒤에도 찍었을 수 있는데, 서버가 말없이 합치면 매입
-    //    합계가 부풀고 되돌리기도 어렵다. 사람이 대조 화면에서 고르는 일로
-    //    남겨 둔다.
-    if (await targetHasReceipts(targetUid)) {
+    //    원래 쓰시던 계정이면 섞지 않는다. 같은 영수증을 체험에서도 찍고
+    //    가입 뒤에도 찍었을 수 있는데, 서버가 말없이 합치면 매입 합계가
+    //    부풀고 되돌리기도 어렵다. 사람이 대조 화면에서 고르는 일로 남긴다.
+    //
+    //    🔴 판단 기준은 **계정 생성 시각**이다. 영수증 유무로 보면 방금
+    //       가입한 분도 기존 회원으로 잘못 찍힌다 — `isExistingMember()`
+    //       머리말 참고.
+    if (await isExistingMember(guestUid, targetUid)) {
       const guestReceipts = await countGuestReceipts(guestUid);
       const reason = 'existing_member';
       await markRef.set({
@@ -531,6 +603,8 @@ function createMigrator({ auth, db, bucket, logger }) {
 
 module.exports = {
   createMigrator,
+  isExistingByTime,
+  NEW_MEMBER_GRACE_MS,
   MigrateError,
   TRIAL_PREFIX,
   MIGRATIONS,
