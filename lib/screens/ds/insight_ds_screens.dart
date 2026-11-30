@@ -60,13 +60,10 @@ class TrendDsScreen extends StatelessWidget {
       child: FnColumn(
         gap: 14,
         children: t.isEmpty
-            ? [
-                FnCard(
-                  bordered: true,
-                  child: Text(
-                    '영수증을 찍으면 매입 추이가 보여요',
-                    style: _t14.copyWith(color: FnColors.labelAlternative),
-                  ),
+            ? const [
+                _SeasonCard(
+                  child: Text('영수증을 찍으면 매입 추이가 보여요',
+                      style: FnDs.tsBody),
                 ),
               ]
             : [
@@ -78,105 +75,118 @@ class TrendDsScreen extends StatelessWidget {
     );
   }
 
-  // ── 그래프 ────────────────────────────────────────────────
-  Widget _chartCard(_TrendData t) => FnCard(
-        bordered: true,
+  // ── ① 월별 매입 추이 (올해 실선 · 작년 점선) ────────────────
+  //
+  // 🔴 시즌 매입 비교 화면의 카드/그림을 **그대로 가져다 쓴다.**
+  //    `_SeasonCard` 와 `_SeasonTrendPainter` 는 한 줄도 고치지
+  //    않았다(사장님 지시). 숫자만 사장님 영수증에서 온다.
+  Widget _chartCard(_TrendData t) => _SeasonCard(
+        title: '월별 매입 추이',
+        // 작년 자료가 없으면 점선을 안 그리므로 안내도 줄인다.
+        subtitle: t.hasPrev
+            ? '${t.year}년 실선 · ${t.year - 1}년 점선'
+            : '${t.year}년 실선',
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
           children: [
-            Text('월별 매입 추이',
-                style: _t15.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 6),
-            Text(
-              // 🔴 작년 자료가 없으면 점선을 그리지 않으므로 설명도 줄인다.
-              t.hasPrev
-                  ? '${t.year} 실선 · ${t.year - 1} 점선'
-                  : '${t.year} 실선',
-              style: _t13.copyWith(color: FnColors.labelAlternative),
+            SizedBox(
+              height: 120,
+              width: double.infinity,
+              child: CustomPaint(
+                painter: _SeasonTrendPainter(
+                  now: t.cur,
+                  // 🔴 작년 자료가 없으면 **빈 줄**을 넘긴다. 0 을 넘기면
+                  //    바닥에 점선이 한 줄 깔려 "작년엔 0원" 처럼 보인다.
+                  //    빈 줄이면 그리는 반복문이 한 번도 안 돌아 사라진다.
+                  prev: t.hasPrev ? t.prev : const <double>[],
+                ),
+              ),
             ),
-            const SizedBox(height: 18),
-            _TrendChart(cur: t.cur, prev: t.prev, showPrev: t.hasPrev),
-            const SizedBox(height: 10),
-            const FnDsDivider(),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 for (final m in t.labels)
-                  Text(m,
-                      style: _t13.copyWith(
-                          fontSize: 11, color: FnColors.labelAlternative)),
+                  Expanded(
+                    child: Text(m,
+                        textAlign: TextAlign.center, style: FnDs.tsSub),
+                  ),
               ],
             ),
           ],
         ),
       );
 
-  // ── 기간 합계 · 전년 동기 · 증감 ───────────────────────────
-  Widget _sumCard(_TrendData t) => FnCard(
-        bordered: true,
+  // ── ② 합계 · 전년 동기 · 증감 ──────────────────────────────
+  Widget _sumCard(_TrendData t) => _SeasonCard(
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            _row('${t.year} ${t.labels.first}~${t.labels.last}',
-                _won(t.total), bold: true),
-            // 🔴 작년 자료가 없으면 전년 동기·증감 줄을 통째로 숨긴다.
+            _row('${t.year}년 ${t.labels.first}~${t.labels.last}',
+                _won(t.total),
+                bold: true),
+            // 🔴 작년 자료가 없으면 두 줄과 구분선을 통째로 숨긴다.
             if (t.hasPrev) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: FnDs.gapXs),
               _row('전년 동기', _won(t.prevTotal)),
-              const SizedBox(height: 10),
-              const FnDsDivider(),
-              const SizedBox(height: 10),
-              _row(
-                '증감',
-                '${t.diff >= 0 ? '+' : '-'}${_won(t.diff.abs())}',
-                bold: true,
-                color: t.diff >= 0 ? FnColors.rose50 : FnColors.leaf40,
-              ),
+              const SizedBox(height: FnDs.gapS),
+              const Divider(height: 1, thickness: 1, color: FnDs.hair),
+              const SizedBox(height: FnDs.gapS),
+              _row('증감',
+                  '${t.diff >= 0 ? '+' : '-'}${_won(t.diff.abs())}',
+                  bold: true, valueColor: FnDs.coral),
             ],
           ],
         ),
       );
 
-  Widget _row(String a, String b, {bool bold = false, Color? color}) => Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(a,
-              style: _t14.copyWith(
-                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500)),
-          Text(b,
-              style: _t14.copyWith(
-                  fontWeight: FontWeight.w700, color: color)),
-        ],
-      );
+  /// 시즌 화면의 합계 줄과 **같은 모양**. (왼쪽 이름 / 오른쪽 금액)
+  Widget _row(String label, String value,
+      {bool bold = false, Color? valueColor}) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontFamily: FnDs.font,
+              fontSize: FnDs.fontS,
+              fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+              color: bold ? FnDs.title : FnDs.body,
+            ),
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontFamily: FnDs.font,
+            fontSize: FnDs.fontM,
+            fontWeight: FontWeight.w700,
+            color: valueColor ?? FnDs.title,
+          ),
+        ),
+      ],
+    );
+  }
 
-  // ── 데이터 분석 ───────────────────────────────────────────
-  Widget _analysisCard(_TrendData t) => FnCard(
-        bordered: true,
-        color: FnColors.rose99,
+  // ── ③ 데이터 분석 ─────────────────────────────────────────
+  //
+  // 🔴 문장은 `_TrendData` 가 **사장님 영수증으로 셈해서** 만든다.
+  //    셀 수 없는 항목은 아예 빠지므로 고정 문장이 없다.
+  Widget _analysisCard(_TrendData t) => _SeasonCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
           children: [
             Row(
               children: [
                 const Icon(Icons.menu_book_rounded,
-                    size: 16, color: FnColors.rose50),
-                const SizedBox(width: 6),
-                Text('데이터 분석',
-                    style: _t14.copyWith(fontWeight: FontWeight.w700)),
+                    size: 16, color: FnDs.coral),
+                const SizedBox(width: FnDs.gapXs),
+                const Text('데이터 분석', style: FnDs.tsSection),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: FnDs.gapS),
             for (var i = 0; i < t.analysis.length; i++)
               Padding(
-                padding: EdgeInsets.only(top: i == 0 ? 0 : 12),
-                child: Text(
-                  t.analysis[i],
-                  style: _t13.copyWith(
-                      height: 1.6, color: FnColors.labelAlternative),
-                ),
+                padding: EdgeInsets.only(top: i == 0 ? 0 : FnDs.gapS),
+                child: Text(t.analysis[i], style: FnDs.tsBody),
               ),
           ],
         ),
@@ -367,107 +377,6 @@ class _TrendData {
 
     return out;
   }
-}
-
-/// 올해 실선 · 작년 점선. 두 줄을 같은 눈금에 겹쳐 그린다.
-class _TrendChart extends StatelessWidget {
-  const _TrendChart({
-    required this.cur,
-    required this.prev,
-    required this.showPrev,
-  });
-
-  final List<double> cur;
-  final List<double> prev;
-  final bool showPrev;
-
-  @override
-  Widget build(BuildContext context) => SizedBox(
-        width: double.infinity,
-        height: 110,
-        child: CustomPaint(
-          painter: _TrendPainter(cur: cur, prev: prev, showPrev: showPrev),
-        ),
-      );
-}
-
-class _TrendPainter extends CustomPainter {
-  _TrendPainter({
-    required this.cur,
-    required this.prev,
-    required this.showPrev,
-  });
-
-  final List<double> cur;
-  final List<double> prev;
-  final bool showPrev;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (cur.isEmpty) return;
-    var maxV = 0.0;
-    for (final v in cur) {
-      if (v > maxV) maxV = v;
-    }
-    if (showPrev) {
-      for (final v in prev) {
-        if (v > maxV) maxV = v;
-      }
-    }
-    if (maxV <= 0) maxV = 1;
-
-    const padY = 10.0;
-    final h = size.height - padY * 2;
-    final n = cur.length;
-    final stepX = n > 1 ? size.width / (n - 1) : 0.0;
-    Offset at(List<double> src, int i) => Offset(
-          n > 1 ? i * stepX : size.width / 2,
-          padY + h - (src[i] / maxV) * h,
-        );
-
-    if (showPrev && n > 1) {
-      final dash = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..strokeCap = StrokeCap.round
-        ..color = const Color(0x5937383C);
-      for (var i = 0; i < n - 1; i++) {
-        _dashLine(canvas, at(prev, i), at(prev, i + 1), dash);
-      }
-    }
-
-    final line = Path()..moveTo(at(cur, 0).dx, at(cur, 0).dy);
-    for (var i = 1; i < n; i++) {
-      final o = at(cur, i);
-      line.lineTo(o.dx, o.dy);
-    }
-    canvas.drawPath(
-      line,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6
-        ..strokeJoin = StrokeJoin.round
-        ..strokeCap = StrokeCap.round
-        ..color = FnColors.rose50,
-    );
-  }
-
-  /// 🔴 `dart:math` 를 들이지 않으려고 구간을 잘게 나눠 번갈아 긋는다.
-  void _dashLine(Canvas c, Offset a, Offset b, Paint p) {
-    const steps = 8;
-    for (var k = 0; k < steps; k += 2) {
-      final t0 = k / steps, t1 = (k + 1) / steps;
-      c.drawLine(
-        Offset(a.dx + (b.dx - a.dx) * t0, a.dy + (b.dy - a.dy) * t0),
-        Offset(a.dx + (b.dx - a.dx) * t1, a.dy + (b.dy - a.dy) * t1),
-        p,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _TrendPainter o) =>
-      o.cur != cur || o.prev != prev || o.showPrev != showPrev;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
