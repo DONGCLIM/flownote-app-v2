@@ -14,6 +14,7 @@ import '../../widgets/fn_inquiry_parts.dart';
 import '../../widgets/fn_signup_sheet.dart';
 import 'add_to_home_sheet.dart';
 import 'auth_ds_screens.dart';
+import 'biz_signup_ds_screens.dart';
 import 'inquiry_list_ds_screen.dart';
 import 'legal_doc_ds_screen.dart';
 import 'notice_list_ds_screen.dart';
@@ -60,6 +61,19 @@ class ProfileDsScreen extends StatefulWidget {
 }
 
 class _ProfileDsScreenState extends State<ProfileDsScreen> {
+  /// 저장을 마치고 돌아오면 한 줄 알려 드린다. 닫을 때까지 보인다.
+  bool _savedNotice = false;
+
+  /// 사업자등록증을 찍어서 등록한다. (#197 ④)
+  ///
+  /// 🔴 촬영·인식·확인 화면은 가입 때 쓰는 것을 **그대로 재사용**한다.
+  ///    `fromProfile: true` 하나로 끝(저장 후 프로필 복귀)만 달라진다.
+  Future<void> _shootLicense() async {
+    final ok = await BizIntroDsScreen.openFromProfile(context);
+    if (!mounted || !ok) return;
+    setState(() => _savedNotice = true);
+  }
+
   @override
   Widget build(BuildContext context) {
     // 🔴 게스트는 **아예 다른 본문**을 그린다 (#195 — ④단계).
@@ -127,6 +141,12 @@ class _ProfileDsScreenState extends State<ProfileDsScreen> {
               showPlanBadge: !SubscriptionService.instance.purchasedPro,
             ),
 
+            // ── 사업자등록증을 방금 저장했다고 한 줄 ──
+            if (_savedNotice) ...[
+              const SizedBox(height: 20),
+              _SavedNotice(onClose: () => setState(() => _savedNotice = false)),
+            ],
+
             // ── 사업자 정보가 비었을 때만 뜨는 알림 ──
             //    (다 차 있으면 이 자리에 아무것도 없다 = 시안과 동일)
             if (missing.isNotEmpty) ...[
@@ -139,6 +159,15 @@ class _ProfileDsScreenState extends State<ProfileDsScreen> {
             _Section(
               title: '계정/서비스 관리',
               items: [
+                // 🔴 가입 때 건너뛰셨어도 여기서 찍으실 수 있다. 이미
+                //    등록하셨으면 '다시 찍기' 로 문구만 바뀜다.
+                (
+                  (u?.businessNumber.isNotEmpty ?? false)
+                      ? '사업자등록증 다시 찍기'
+                      : '사업자등록증 촬영하기',
+                  _shootLicense,
+                ),
+                // 칸을 직접 고쳐 저장하는 기존 수정 기능은 그대로 두었다.
                 ('사업자 정보 수정', () => BizReviewDsScreen.openEdit(context)),
                 // 🔴 웹에서는 '구독 관리' 를 목록에서 **빼 버린다.**
                 //    (사장님 요청 #120 — 웹앱에서 구독료 화면을 감춘다)
@@ -719,6 +748,51 @@ class _GuestTrialCard extends StatelessWidget {
 /// 시안에는 없다. 그러나 이게 없으면 정산서를 만들려다 막히고 나서야
 /// 사실을 알게 된다. 값이 다 차 있으면 이 위젯 자체가 그려지지 않으므로
 /// 평소 화면은 시안과 똑같다.
+/// '사업자 정보가 저장됐어요' — 닫을 수 있는 한 줄.
+class _SavedNotice extends StatelessWidget {
+  const _SavedNotice({required this.onClose});
+
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 13, 8, 13),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF5E7),
+        borderRadius: BorderRadius.circular(FnProfile.cardRadius),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.check_circle_outline_rounded,
+              size: 16, color: Color(0xFF6F9455)),
+          const SizedBox(width: 9),
+          const Expanded(
+            child: Text(
+              '사업자 정보가 저장됐어요',
+              style: TextStyle(
+                fontFamily: 'Pretendard',
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF4F6B3A),
+              ),
+            ),
+          ),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onClose,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Icon(Icons.close_rounded,
+                  size: 16, color: Color(0xFF6F9455)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MissingInfoNotice extends StatelessWidget {
   const _MissingInfoNotice({required this.missing});
 

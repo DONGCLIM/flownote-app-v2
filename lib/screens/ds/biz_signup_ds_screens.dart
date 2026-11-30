@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../../design/fn_feedback.dart';
@@ -7,6 +8,7 @@ import '../../design/fn_receipt_illust.dart';
 import '../../design/fn_shell.dart';
 import '../../design/fn_signup_tokens.dart';
 import '../../providers/auth_provider.dart';
+import '../../services/business_ocr_service.dart';
 import 'onboarding_ds_screens.dart' show FnBiz;
 import 'scan_camera_ds_screen.dart';
 import 'signup_parts.dart';
@@ -36,7 +38,25 @@ import 'signup_parts.dart';
 // ════════════════════════════════════════════════════════════
 
 class BizIntroDsScreen extends StatelessWidget {
-  const BizIntroDsScreen({super.key});
+  const BizIntroDsScreen({super.key, this.fromProfile = false});
+
+  /// 프로필 > 사업자 정보에서 들어왔는가. (#197 ④)
+  ///
+  /// 🔴 가입 흐름과 **화면은 똑같이 쓰고** 끝만 달라진다.
+  ///    · 전화번호·이메일을 기존 저장값으로 미리 채운다
+  ///    · 버튼 문구가 '저장하기'
+  ///    · 저장 뒤 가입 완료 화면이 아니라 프로필로 돌아간다
+  final bool fromProfile;
+
+  /// 프로필에서 열기. 저장했으면 true 를 돌려준다.
+  static Future<bool> openFromProfile(BuildContext context) async {
+    final r = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => const BizIntroDsScreen(fromProfile: true),
+      ),
+    );
+    return r ?? false;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -77,6 +97,7 @@ class BizIntroDsScreen extends StatelessWidget {
                   builder: (_) => BizConfirmDsScreen(
                     biz: FnBiz(),
                     recognized: false,
+                    fromProfile: fromProfile,
                   ),
                 ),
               ),
@@ -108,9 +129,18 @@ class BizIntroDsScreen extends StatelessWidget {
     );
     if (!context.mounted) return;
     if (shots == null) return;
-    if (shots is List && shots.isEmpty) return;
+    if (shots is! List || shots.isEmpty) return;
+    // 🔴 찍은 사진을 **인식 화면으로 넘긴다.** 예전에는 "찍고
+    //    돌아왔는지" 만 보고 사진을 버렸다 — 그래서 인식할 게
+    //    없어 고정 예시값이 띄웠다. (#197 ③ 진짜 원인)
+    final shot = shots.first;
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const BizReadingDsScreen()),
+      MaterialPageRoute(
+        builder: (_) => BizReadingDsScreen(
+          shot: shot is XFile ? shot : null,
+          fromProfile: fromProfile,
+        ),
+      ),
     );
   }
 }
@@ -120,7 +150,17 @@ class BizIntroDsScreen extends StatelessWidget {
 // ════════════════════════════════════════════════════════════
 
 class BizReadingDsScreen extends StatefulWidget {
-  const BizReadingDsScreen({super.key});
+  const BizReadingDsScreen({super.key, this.shot, this.fromProfile = false});
+
+  /// 방금 찍은 사업자등록증 사진.
+  ///
+  /// 🔴 null 이면 인식할 것이 없으므로 **빈 칸**으로 넘긴다.
+  ///    예전에는 여기서 `FnBiz.recognized()` 라는 고정 예시값을
+  ///    넘겨서, 무엇을 찍든 '플로우노트 김사장 꽃집' 이 떴다.
+  final XFile? shot;
+
+  /// 프로필에서 들어왔는가. 확인 화면으로 그대로 전달된다.
+  final bool fromProfile;
 
   @override
   State<BizReadingDsScreen> createState() => BizReadingDsScreenState();
@@ -130,6 +170,12 @@ class BizReadingDsScreenState extends State<BizReadingDsScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c;
 
+  /// 서버가 돌려준 결과. 아직 안 왔으면 null.
+  BusinessInfoResult? _result;
+
+  /// 사진이 없거나 인식이 끝난 상태인가.
+  bool _ocrDone = false;
+
   @override
   void initState() {
     super.initState();
@@ -138,25 +184,57 @@ class BizReadingDsScreenState extends State<BizReadingDsScreen>
       vsync: this,
       duration: const Duration(milliseconds: 2400),
     )..forward();
+    _recognize();
   }
 
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
+  /// 🔴 진짜 인식. 막대가 차는 동안 동시에 돌린다.
+  ///
+  /// 실패해도 화면을 막지 않는다 — 읽힌 칸만 들고 다음으로 간다.
+  Future<void> _recognize() async {
+    final shot = widget.shot;
+    if (shot == null) {
+      if (mounted) setState(() => _ocrDone = true);
+      return;
+    }
+    final r = await BusinessOcrService().recognize(xFile: shot);
+    if (!mounted) return;
+    setState(() {
+      _result = r;
+      _ocrDone = true;
+    });
   }
 
   /// 0.0 ~ 1.0
   double get progress => _c.value;
 
-  bool get _done => _c.value >= 1.0;
+  /// 막대도 차고 인식도 끝나야 누를 수 있다.
+  bool get _done => _c.value >= 1.0 && _ocrDone;
 
   void _goNext() {
+    final r = _result;
+    // 🔴 읽힌 칸만 채운다. 못 읽은 칸은 비워 두고 사장님께
+    //    직접 채우시게 한다. 지어내면 그걸 믿고 저장하신다.
+    final biz = FnBiz(
+      shop: r?.businessName ?? '',
+      regNo: r?.businessNumber ?? '',
+      owner: r?.ownerName ?? '',
+      addr: r?.businessAddress ?? '',
+    );
+    // 네 칸이 전부 차야 "자동 인식 완료" 다. 한 칸이라도 비면
+    //    '일부 정보를 못 읽었어요' 로 알리고 [다시 찍기] 를 드린다.
+    //    (등록번호 체크섬이 틀려도 서비스가 그 칸을 비워서 돌려준다)
+    final full = biz.shop.isNotEmpty &&
+        biz.regNo.isNotEmpty &&
+        biz.owner.isNotEmpty &&
+        biz.addr.isNotEmpty;
+
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
         builder: (_) => BizConfirmDsScreen(
-          biz: FnBiz.recognized(),
-          recognized: true,
+          biz: biz,
+          recognized: full,
+          partial: !full,
+          fromProfile: widget.fromProfile,
         ),
       ),
     );
@@ -273,6 +351,8 @@ class BizConfirmDsScreen extends StatefulWidget {
     super.key,
     required this.biz,
     required this.recognized,
+    this.partial = false,
+    this.fromProfile = false,
   });
 
   final FnBiz biz;
@@ -280,6 +360,15 @@ class BizConfirmDsScreen extends StatefulWidget {
   /// 촬영·인식을 거쳐 왔는지. false 면 '직접 입력할게요' 로 들어온 것이고
   /// 시안 상단의 '자동 인식이 완료되었어요' 배지를 띄우지 않는다.
   final bool recognized;
+
+  /// 일부만 읽혔는가. (네 칸 중 하나라도 비거나 체크섬이 틀렸다)
+  ///
+  /// 🔴 true 면 제목을 '일부 정보를 못 읽었어요' 로 바꾸고
+  ///    [다시 찍기] 를 드린다. 읽힌 칸은 그대로 채워 둔다.
+  final bool partial;
+
+  /// 프로필 > 사업자 정보에서 들어왔는가. (#197 ④)
+  final bool fromProfile;
 
   @override
   State<BizConfirmDsScreen> createState() => BizConfirmDsScreenState();
@@ -295,6 +384,9 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
 
   bool _busy = false;
 
+  /// [_submit] 을 한 번이라도 눌렀는가. 빨간 안내를 그때부터 보인다.
+  bool _tried = false;
+
   @override
   void initState() {
     super.initState();
@@ -303,13 +395,56 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
     _regNo = TextEditingController(text: b.regNo);
     _owner = TextEditingController(text: b.owner);
     _addr = TextEditingController(text: b.addr);
-    // 🔴 시안에서 전화번호·이메일은 비어 있다. OCR 결과가 있어도
-    //    사장님이 확인하도록 비워 둔다.
-    _tel = TextEditingController();
-    _email = TextEditingController();
+    // 🔴 가입 흐름에서는 시안대로 비워 둔다(OCR 로 못 찾는 칸).
+    //    프로필에서 들어오셨으면 이미 저장해 둔 값을 미리 채운다.
+    _tel = TextEditingController(text: widget.fromProfile ? b.tel : '');
+    _email = TextEditingController(text: widget.fromProfile ? b.email : '');
     for (final c in [_shop, _regNo, _owner, _addr, _tel, _email]) {
       c.addListener(() => setState(() {}));
     }
+    // 계정 이메일이 있으면 미리 채운다. 사장님이 또 치지 않으시게.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _email.text.trim().isNotEmpty) return;
+      final mail = context.read<AuthProvider>().currentUser?.email ?? '';
+      if (mail.isNotEmpty) _email.text = mail;
+    });
+  }
+
+  // ── 칸별 검사 ────────────────────────────────
+
+  /// 사업자등록번호 안내. 비었거나 형식·체크섬이 틀리면 한 줄.
+  ///
+  /// 🔴 비워 두셔도 저장은 된다(필수가 아니다). 다만 써 넣으셨는데
+  ///    숫자가 틀리면 정산서가 무효가 되므로 반드시 알려 드린다.
+  String? get regNoError {
+    final v = _regNo.text.trim();
+    if (v.isEmpty) return null;
+    if (!BusinessOcrService.isValidBizNumber(v)) {
+      return '사업자등록번호 10자리를 다시 확인해 주세요.';
+    }
+    return null;
+  }
+
+  /// 전화번호 안내. 필수다.
+  String? get telError {
+    if (!_tried) return null;
+    final v = _tel.text.trim();
+    if (v.isEmpty) return '전화번호를 입력해 주세요.';
+    if (v.replaceAll(RegExp(r'[^0-9]'), '').length < 9) {
+      return '전화번호 형식을 확인해 주세요.';
+    }
+    return null;
+  }
+
+  /// 이메일 안내. 필수다.
+  String? get emailError {
+    if (!_tried) return null;
+    final v = _email.text.trim();
+    if (v.isEmpty) return '이메일 주소를 입력해 주세요.';
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(v)) {
+      return '이메일 형식을 확인해 주세요.';
+    }
+    return null;
   }
 
   @override
@@ -326,6 +461,9 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
 
   Future<void> _submit() async {
     if (!canSubmit || _busy) return;
+    // 🔴 형식이 틀리면 저장하지 않고 칸 아래에 빨간 줄만 띄운다.
+    setState(() => _tried = true);
+    if (telError != null || emailError != null || regNoError != null) return;
     FocusScope.of(context).unfocus();
     setState(() => _busy = true);
 
@@ -362,10 +500,20 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
       return;
     }
 
+    // 🔴 프로필에서 들어오셨으면 가입 완료 화면이 아니라 제자리로
+    //    돌아간다. 이미 회원이신 분께 "가입 완료" 를 드리면 이상하다.
+    if (widget.fromProfile) {
+      Navigator.of(context).pop(true);
+      return;
+    }
+
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => const BizFinishDsScreen()),
     );
   }
+
+  /// [다시 찍기] — 촬영 화면까지 돌아간다.
+  void _retake() => Navigator.of(context).maybePop();
 
   /// 라벨 + 입력칸 한 묶음. `required` 면 라벨 뒤에 코랄 `*` 를 붙인다.
   Widget _group(
@@ -375,6 +523,7 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
     String? hint,
     TextInputType? keyboard,
     List<TextInputFormatter>? formatters,
+    String? error,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -403,7 +552,21 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
           keyboardType: keyboard,
           inputFormatters: formatters,
           textInputAction: TextInputAction.next,
+          error: error != null,
         ),
+        // 칸 아래 빨간 안내 한 줄. 틀린 지점을 바로 알려 드린다.
+        if (error != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            error,
+            style: const TextStyle(
+              fontFamily: 'Pretendard',
+              fontSize: FnSignup.errorSize,
+              fontWeight: FontWeight.w500,
+              color: FnSignup.requiredMark,
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -437,12 +600,40 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
               const SizedBox(height: 6),
               const Center(child: SignupSubtitle('입력된 정보를 확인해주세요.')),
               const SizedBox(height: 22),
+            ] else if (widget.partial) ...[
+              // 🔴 일부만 읽혔다. 읽힌 칸은 그대로 두고, 못 읽은 칸만
+              //    비워 둔 채 알려 드린다. 다시 찍으셔도 되고 손으로
+              //    채우셔도 된다.
+              const SizedBox(height: 12),
+              const Center(
+                child: Text(
+                  '일부 정보를 못 읽었어요',
+                  style: TextStyle(
+                    fontFamily: 'Pretendard',
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: FnSignup.headline,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Center(
+                child: SignupSubtitle('빈 칸은 직접 채우셔도 되고, 다시 찍으셔도 돼요.'),
+              ),
+              const SizedBox(height: 14),
+              SignupButton(
+                label: '다시 찍기',
+                style: SignupButtonStyle.outlined,
+                onTap: _retake,
+              ),
+              const SizedBox(height: 22),
             ] else
               const SizedBox(height: 12),
             _group('상호명', _shop),
             const SizedBox(height: FnSignup.gapBetweenFieldGroups),
             _group('사업자등록번호', _regNo,
                 keyboard: TextInputType.number,
+                error: regNoError,
                 formatters: [
                   FilteringTextInputFormatter.allow(RegExp(r'[0-9-]')),
                   LengthLimitingTextInputFormatter(12),
@@ -455,13 +646,16 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
             _group('전화번호', _tel,
                 required: true,
                 keyboard: TextInputType.phone,
+                error: telError,
                 formatters: [
                   FilteringTextInputFormatter.allow(RegExp(r'[0-9-]')),
                   LengthLimitingTextInputFormatter(14),
                 ]),
             const SizedBox(height: FnSignup.gapBetweenFieldGroups),
             _group('이메일 주소', _email,
-                required: true, keyboard: TextInputType.emailAddress),
+                required: true,
+                keyboard: TextInputType.emailAddress,
+                error: emailError),
             const SizedBox(height: 14),
             const Text(
               '* 표시 항목은 직접 입력해 주셔야 하는 정보예요.',
@@ -474,7 +668,8 @@ class BizConfirmDsScreenState extends State<BizConfirmDsScreen> {
             ),
             const SizedBox(height: 16),
             SignupButton(
-              label: '확인하고 시작하기',
+              // 프로필에서 들어오신 분께는 '시작' 이 아니라 '저장' 이다.
+              label: widget.fromProfile ? '저장하기' : '확인하고 시작하기',
               busy: _busy,
               onTap: canSubmit ? _submit : null,
             ),

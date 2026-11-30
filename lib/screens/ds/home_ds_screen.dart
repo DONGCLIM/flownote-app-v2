@@ -150,7 +150,11 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
       //    자식을 그대로 돌려주므로 모양이 한 픽셀도 안 바뀐다)
       onTap: null,
       radius: FnHome.radius,
-      child: Container(
+      // 카드 **안쪽까지** 통째로 터치를 막는다. 바깥 `onTap` 만
+      // 지우면 안에 들어있는 글씨·아이콘이 따로 터치를 받아
+      // 다른 화면으로 넘어갈 수 있다. 그리는 모양은 그대로다.
+      child: IgnorePointer(
+        child: Container(
         padding: const EdgeInsets.fromLTRB(14, 14, 16, 14),
         decoration: BoxDecoration(
           // 🔴 #146 시안 실측: 카드1 내부색은 순백이 아니라 #FFFDFC 다.
@@ -216,6 +220,7 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

@@ -211,6 +211,13 @@ String _won(num v) {
   return '${v < 0 ? '-' : ''}$b원';
 }
 
+/// 만 원 단위로 둥글게. (21만 원) 만 원이 안 되면 그냥 원으로 적는다.
+String _manWon(num v) {
+  final a = v.abs().round();
+  if (a >= 10000) return '${(a / 10000).round()}만 원';
+  return _won(a);
+}
+
 /// 추이 화면이 쓰는 모든 수치. **전부 사장님이 찍은 영수증으로 센다.**
 ///
 /// 🔴 고정 문장·샘플 숫자는 한 줄도 쓰지 않는다. 셀 수 없는 항목은
@@ -287,6 +294,20 @@ class _TrendData {
     );
   }
 
+  /// 한 달 증감 한 줄.
+  ///
+  /// 비율이 500% 를 넘으면 퍼센트 대신 **금액**으로 적는다.
+  /// 전달이 거의 0 원이면 비율이 수천 %로 튀어 못 읽는다.
+  static String _deltaLine(int m, double pct, double amt, bool up) {
+    if (pct.abs() > 500) {
+      return '$m월에 전달보다 ${_manWon(amt)} '
+          '${up ? '늘었어요' : '줄었어요'}.';
+    }
+    return up
+        ? '$m월 증가폭이 가장 컸어요 (+${pct.round()}%).'
+        : '$m월 지출이 ${pct.abs().round()}% 로 가장 많이 줄었어요.';
+  }
+
   /// 셀 수 있는 문장만 만든다. 조건이 안 되면 그 줄은 빠진다.
   static List<String> _analyze(List<ReceiptModel> rs, int year, int last,
       List<double> cur, List<double> prev, bool hasPrev) {
@@ -304,36 +325,39 @@ class _TrendData {
       final p = prev.fold<double>(0, (s, v) => s + v);
       if (p > 0) {
         final pct = (sum - p) / p * 100;
-        out.add('선택 기간 매입은 전년 동기보다 '
-            '${pct.abs().toStringAsFixed(1)}% '
-            '${pct >= 0 ? '늘었어요' : '줄었어요'}.');
+        // 비율이 너무 크면 "+1400%" 처럼 감이 안 온다. 금액으로 말씀드린다.
+        out.add(pct.abs() > 500
+            ? '선택 기간 매입은 전년 동기보다 '
+                '${_manWon(sum - p)} '
+                '${pct >= 0 ? '늘었어요' : '줄었어요'}.'
+            : '선택 기간 매입은 전년 동기보다 '
+                '${pct.abs().toStringAsFixed(1)}% '
+                '${pct >= 0 ? '늘었어요' : '줄었어요'}.');
       }
     }
 
     // ② 증가폭이 가장 큰 달 · 가장 많이 줄어든 달 — 2개월 이상일 때만.
     if (used.length >= 2) {
       int? upM, downM;
-      double up = 0, down = 0;
+      double up = 0, down = 0, upAmt = 0, downAmt = 0;
       for (var k = 1; k < used.length; k++) {
         final a = cur[used[k - 1] - 1], b = cur[used[k] - 1];
         if (a <= 0) continue;
         final pct = (b - a) / a * 100;
         if (upM == null || pct > up) {
           up = pct;
+          upAmt = b - a;
           upM = used[k];
         }
         if (downM == null || pct < down) {
           down = pct;
+          downAmt = b - a;
           downM = used[k];
         }
       }
-      if (upM != null && up > 0 && downM != null && down < 0) {
-        out.add('$upM월 증가폭이 가장 크고 (+${up.round()}%), '
-            '$downM월 지출은 ${down.abs().round()}% 줄었어요.');
-      } else if (upM != null && up > 0) {
-        out.add('$upM월 증가폭이 가장 컸어요 (+${up.round()}%).');
-      } else if (downM != null && down < 0) {
-        out.add('$downM월 지출이 ${down.abs().round()}% 로 가장 많이 줄었어요.');
+      if (upM != null && up > 0) out.add(_deltaLine(upM, up, upAmt, true));
+      if (downM != null && down < 0) {
+        out.add(_deltaLine(downM, down, downAmt, false));
       }
     }
 
