@@ -233,7 +233,10 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
     //    처럼 셈이 안 되는 칸은 '-' 로 비워 둔다.
     final none = _empty(d);
     return _Tappable(
-      onTap: () => _push(const TrendDsScreen()),
+      // 🔴 2026-11-30 사장님 지시 — 눌러도 아무 화면으로 가지 않는다.
+      //    카드 표시는 그대로다. (`_Tappable` 은 onTap 이 null 이면
+      //    자식을 그대로 돌려주므로 모양이 한 픽셀도 안 바뀜다)
+      onTap: null,
       radius: FnHome.coralRadius,
       // 🔴 #147 사장님 지적: "두번째 카드에도 데코가 들어가 있거든"
       //    #146 에서 이 데코를 빠뜨렸다. 시안 우상단에 손그림 획
@@ -378,7 +381,10 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
     final bars = _bars(d);
 
     return _Tappable(
-      onTap: () => _push(const GuideSeasonDsScreen()),
+      // 🔴 2026-11-30 사장님 지시 — '자세히 보기' 는 **월별 매입 추이**
+      //    화면으로 간다. 예전에는 시즌 매입 비교로 갔는데, 카드 제목과
+      //    도착 화면이 달라 어디로 가는지 알 수 없었다.
+      onTap: () => _push(const TrendDsScreen()),
       radius: FnHome.radius,
       child: _whiteCard(
         child: Column(

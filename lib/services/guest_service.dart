@@ -105,6 +105,16 @@ class GuestService extends ChangeNotifier {
   ///    한 번이라도 회원으로 들어온 기기는 로그인 화면을 먼저 보여 준다.
   static const String _kMemberSeen = 'fn_member_signed_in_before';
 
+  /// 가입 뒤 안내 줄을 **이 계정에서 이미 닫았는가.** (uid 마다 따로)
+  ///
+  /// 안내는 계정당 딱 한 번만 보여 드린다. 닫기(X)를 누르시면 그 uid 로
+  /// 기록해 두고 다시는 띄우지 않는다.
+  static const String _kNoticeDone = 'fn_migrate_notice_done_';
+
+  /// 닫은 적이 있는 uid 들. 화면은 `await` 없이 그려야 해서 메모리 사본을
+  /// 둔다. 앱 시작 때 [loadNoticeDone] 이 한 번 채운다.
+  static final Set<String> _noticeDone = <String>{};
+
   int _scans = 0;
   bool _loaded = false;
 
@@ -380,9 +390,11 @@ class GuestService extends ChangeNotifier {
   /// 🔴 0장이면 아무 안내도 하지 않는다 — 알릴 것이 없다.
   void raiseSavedNotice(int n) {
     if (n <= 0) return;
+    if (_noticeDoneHere()) return;          // 이미 닫으셨다
     _notice = GuestNoticeKind.saved;
     _noticeCount = n;
     notifyListeners();
+    _hideIfAlreadyDone();
   }
 
   /// **원래 있던 회원**으로 로그인해서 옮기지 않았다.
@@ -390,9 +402,11 @@ class GuestService extends ChangeNotifier {
   /// 🔴 체험 영수증이 0장이면 알릴 것이 없다.
   void raiseSkipNotice([int n = 1]) {
     if (n <= 0) return;
+    if (_noticeDoneHere()) return;          // 이미 닫으셨다
     _notice = GuestNoticeKind.skipped;
     _noticeCount = n;
     notifyListeners();
+    _hideIfAlreadyDone();
   }
 
   /// 사장님이 닫으셨다. 다시 띄우지 않는다.
@@ -401,7 +415,53 @@ class GuestService extends ChangeNotifier {
     _notice = GuestNoticeKind.none;
     _noticeCount = 0;
     notifyListeners();
+    _markNoticeDone();      // 다시는 안 띄운다
   }
+
+  /// 지금 계정에서 이미 닫은 적이 있는가. (메모리 사본)
+  bool _noticeDoneHere() {
+    final uid = AuthService.instance.uid;
+    return uid != null && _noticeDone.contains(uid);
+  }
+
+  /// 앱 시작 때 한 번 읽어 둔다.
+  static Future<void> loadNoticeDone() async {
+    final uid = AuthService.instance.uid;
+    if (uid == null) return;
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (p.getBool('$_kNoticeDone$uid') ?? false) _noticeDone.add(uid);
+    } catch (_) {/* 못 읽으면 한 번 더 보여 드린다 */}
+  }
+
+  /// 그린 뒤에도 한 번 더 확인한다 — 로그인 직후에는 uid 가
+  /// 방금 정해져서 메모리 사본이 비어 있을 수 있다.
+  Future<void> _hideIfAlreadyDone() async {
+    final uid = AuthService.instance.uid;
+    if (uid == null) return;
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (!(p.getBool('$_kNoticeDone$uid') ?? false)) return;
+      _noticeDone.add(uid);
+      _notice = GuestNoticeKind.none;
+      _noticeCount = 0;
+      notifyListeners();
+    } catch (_) {/* 다음에 닫으시면 기록된다 */}
+  }
+
+  /// 닫으셨다고 이 uid 로 적는다.
+  Future<void> _markNoticeDone() async {
+    final uid = AuthService.instance.uid;
+    if (uid == null) return;
+    _noticeDone.add(uid);
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setBool('$_kNoticeDone$uid', true);
+    } catch (_) {/* 다음에 또 닫으시면 그때 적힐다 */}
+  }
+
+  @visibleForTesting
+  static void resetNoticeDoneForTest() => _noticeDone.clear();
 
   // ── 이 기기에 회원 로그인 이력이 있는가 ──────────────────────
 

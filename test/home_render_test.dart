@@ -438,7 +438,8 @@ void _k135() {
       }
     });
 
-    testWidgets('총 지출 카드를 누르면 지출 추이 화면이 열린다', (tester) async {
+    testWidgets('총 지출 카드를 눌러도 아무 화면도 열리지 않는다', (tester) async {
+      // 2026-11-30 사장님 지시 — 카드 표시는 그대로 두고 연결만 끊었다.
       await _pumpHome(tester, items: _sample());
       await tester.tap(find.text('500,000원'));
       // 🔴 라우트 전환에는 pump 가 **두 번** 필요하다.
@@ -447,7 +448,9 @@ void _k135() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(tester.takeException(), isNull);
-      expect(find.byType(TrendDsScreen), findsOneWidget);
+      // 카드는 그대로 보이고, 화면은 넘어가지 않는다.
+      expect(find.text('이번 달 총 지출'), findsOneWidget);
+      expect(find.byType(TrendDsScreen), findsNothing);
     });
 
     testWidgets('🔴 품목 비중 카드를 누르면 품목별 지출 분석이 열린다 (#184)',
@@ -470,14 +473,16 @@ void _k135() {
       expect(find.byType(InsightsDsScreen), findsNothing);
     });
 
-    testWidgets('🔴 지출 추이 카드를 누르면 시즌 매입 비교가 열린다 (#183)',
+    testWidgets('🔴 지출 추이 카드를 누르면 월별 매입 추이가 열린다',
         (tester) async {
       await _pumpHome(tester, items: _sample());
       await tester.tap(find.text('자세히 보기 >'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(tester.takeException(), isNull);
-      expect(find.byType(GuideSeasonDsScreen), findsOneWidget);
+      // 2026-11-30 사장님 지시 — 카드 제목과 도착 화면을 맞컰다.
+      expect(find.byType(TrendDsScreen), findsOneWidget);
+      expect(find.byType(GuideSeasonDsScreen), findsNothing);
     });
 
     testWidgets('CTA 를 누르면 전체 인사이트가 열린다', (tester) async {
@@ -907,7 +912,7 @@ void _k195Guest() {
       //    정리되는 걸 보셔야 이 앱이 무엇을 해 주는지 아신다.
       GuestService.debugIsGuest = true;
       await _pumpHome(tester, items: _sample());
-      await tester.tap(find.text('500,000원'));
+      await tester.tap(find.text('자세히 보기 >'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -919,7 +924,7 @@ void _k195Guest() {
     testWidgets('🔴 회원은 지금처럼 화면이 그대로 열린다', (tester) async {
       GuestService.debugIsGuest = false;
       await _pumpHome(tester, items: _sample());
-      await tester.tap(find.text('500,000원'));
+      await tester.tap(find.text('자세히 보기 >'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
@@ -933,7 +938,7 @@ void _k195Guest() {
       // 갈래로 새면 가입한 분들이 전부 막힌다.
       expect(GuestService.debugIsGuest, isNull);
       await _pumpHome(tester, items: _sample());
-      await tester.tap(find.text('500,000원'));
+      await tester.tap(find.text('자세히 보기 >'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 

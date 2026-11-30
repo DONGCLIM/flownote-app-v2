@@ -178,6 +178,10 @@ void main() async {
   //    첫 화면을 고르는 데 쓰므로 `authProvider.init()` 보다 앞서야 한다.
   await GuestService.loadMemberSeen();
 
+  // 가입 뒤 안내 줄을 **이 계정에서 이미 닫으셨는지** 읽어 둔다.
+  // 안내는 계정당 딱 한 번만 드린다.
+  await GuestService.loadNoticeDone();
+
   // Initialize auth provider
   final authProvider = AuthProvider();
   await authProvider.init();

@@ -47,98 +47,427 @@ import 'season_ds_screen.dart';
 ///       div 13 lh1.6     '최근 6개월 평균(₩X) 대비 ±N% 많이/적게 썼어요.'
 ///     div wds-body2-normal label-alternative  '최근 6개월 매입 지출 추이입니다...'
 /// ```
-class TrendDsScreen extends StatefulWidget {
+class TrendDsScreen extends StatelessWidget {
   const TrendDsScreen({super.key});
-  @override
-  State<TrendDsScreen> createState() => _TrendDsScreenState();
-}
-
-class _TrendDsScreenState extends State<TrendDsScreen> {
-  // 시안: activeBar 초기 11 → localActive = 11 - 6 = 5
-  int _local = 5;
 
   @override
   Widget build(BuildContext context) {
-    // 실데이터가 있으면 최근 6개월 실지출, 없으면 시안 수치.
-    final d = FnDemo.resolve(context.watch<ReceiptProvider>());
-    final months = d.months.sublist(d.months.length - 6);
-    final spend = d.spend.sublist(d.spend.length - 6);
-
-    // 선택 인덱스가 범위를 벗어나면 마지막 달로 보정
-    final idx = _local.clamp(0, months.length - 1);
-
-    final avg = spend.reduce((a, b) => a + b) / spend.length;
-    // 평균이 0이면(전부 0원) 나눗셈이 NaN/Infinity → 0으로 처리
-    final vsAvg = avg == 0 ? 0 : ((spend[idx] - avg) / avg * 100).round();
+    final t = _TrendData.from(context.watch<ReceiptProvider>().allReceipts);
 
     return FnShell(
-      navTitle: '월별 지출 추이',
+      navTitle: '월별 매입 추이',
       onBack: () => Navigator.of(context).pop(),
       child: FnColumn(
         gap: 14,
-        children: [
-          FnCard(
-            bordered: true,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: FnBarChart(
-                    data: List.generate(
-                      months.length,
-                      (i) => FnChartDatum(label: months[i], value: spend[i]),
-                    ),
-                    width: 330,
-                    height: 130,
-                    activeIndex: idx,
-                    onBar: (i) => setState(() => _local = i),
+        children: t.isEmpty
+            ? [
+                FnCard(
+                  bordered: true,
+                  child: Text(
+                    '영수증을 찍으면 매입 추이가 보여요',
+                    style: _t14.copyWith(color: FnColors.labelAlternative),
                   ),
                 ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 10),
-                  child: FnDsDivider(),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(months[idx], style: _t14),
-                    Text(
-                      FnDemo.won(spend[idx]),
-                      style: _t14.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ],
-                ),
+              ]
+            : [
+                _chartCard(t),
+                _sumCard(t),
+                if (t.analysis.isNotEmpty) _analysisCard(t),
               ],
-            ),
-          ),
-          FnCard(
-            bordered: true,
-            color: FnColors.rose99, // blue-99 → 로즈 오버라이드
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('${months[idx]} 분석',
-                    style: _t13.copyWith(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 6),
-                Text(
-                  '최근 6개월 평균(${FnDemo.won(avg.round())}) 대비 '
-                  '${vsAvg >= 0 ? '+' : ''}$vsAvg% '
-                  '${vsAvg >= 0 ? '많이 썼어요' : '적게 썼어요'}.',
-                  style: _t13.copyWith(height: 1.6),
-                ),
-              ],
-            ),
-          ),
-          Text(
-            '최근 6개월 매입 지출 추이입니다. 막대를 탭해 월별 금액과 분석을 확인하세요.',
-            style: _t14.copyWith(color: FnColors.labelAlternative, height: 1.5),
-          ),
-        ],
       ),
     );
   }
+
+  // ── 그래프 ────────────────────────────────────────────────
+  Widget _chartCard(_TrendData t) => FnCard(
+        bordered: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('월별 매입 추이',
+                style: _t15.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            Text(
+              // 🔴 작년 자료가 없으면 점선을 그리지 않으므로 설명도 줄인다.
+              t.hasPrev
+                  ? '${t.year} 실선 · ${t.year - 1} 점선'
+                  : '${t.year} 실선',
+              style: _t13.copyWith(color: FnColors.labelAlternative),
+            ),
+            const SizedBox(height: 18),
+            _TrendChart(cur: t.cur, prev: t.prev, showPrev: t.hasPrev),
+            const SizedBox(height: 10),
+            const FnDsDivider(),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                for (final m in t.labels)
+                  Text(m,
+                      style: _t13.copyWith(
+                          fontSize: 11, color: FnColors.labelAlternative)),
+              ],
+            ),
+          ],
+        ),
+      );
+
+  // ── 기간 합계 · 전년 동기 · 증감 ───────────────────────────
+  Widget _sumCard(_TrendData t) => FnCard(
+        bordered: true,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _row('${t.year} ${t.labels.first}~${t.labels.last}',
+                _won(t.total), bold: true),
+            // 🔴 작년 자료가 없으면 전년 동기·증감 줄을 통째로 숨긴다.
+            if (t.hasPrev) ...[
+              const SizedBox(height: 12),
+              _row('전년 동기', _won(t.prevTotal)),
+              const SizedBox(height: 10),
+              const FnDsDivider(),
+              const SizedBox(height: 10),
+              _row(
+                '증감',
+                '${t.diff >= 0 ? '+' : '-'}${_won(t.diff.abs())}',
+                bold: true,
+                color: t.diff >= 0 ? FnColors.rose50 : FnColors.leaf40,
+              ),
+            ],
+          ],
+        ),
+      );
+
+  Widget _row(String a, String b, {bool bold = false, Color? color}) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(a,
+              style: _t14.copyWith(
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500)),
+          Text(b,
+              style: _t14.copyWith(
+                  fontWeight: FontWeight.w700, color: color)),
+        ],
+      );
+
+  // ── 데이터 분석 ───────────────────────────────────────────
+  Widget _analysisCard(_TrendData t) => FnCard(
+        bordered: true,
+        color: FnColors.rose99,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.menu_book_rounded,
+                    size: 16, color: FnColors.rose50),
+                const SizedBox(width: 6),
+                Text('데이터 분석',
+                    style: _t14.copyWith(fontWeight: FontWeight.w700)),
+              ],
+            ),
+            const SizedBox(height: 12),
+            for (var i = 0; i < t.analysis.length; i++)
+              Padding(
+                padding: EdgeInsets.only(top: i == 0 ? 0 : 12),
+                child: Text(
+                  t.analysis[i],
+                  style: _t13.copyWith(
+                      height: 1.6, color: FnColors.labelAlternative),
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
+/// 1,234,000원 — 시안은 ₩ 기호 없이 '원' 을 쓴다.
+String _won(num v) {
+  final n = v.round().abs().toString();
+  final b = StringBuffer();
+  for (var i = 0; i < n.length; i++) {
+    if (i > 0 && (n.length - i) % 3 == 0) b.write(',');
+    b.write(n[i]);
+  }
+  return '${v < 0 ? '-' : ''}$b원';
+}
+
+/// 추이 화면이 쓰는 모든 수치. **전부 사장님이 찍은 영수증으로 센다.**
+///
+/// 🔴 고정 문장·샘플 숫자는 한 줄도 쓰지 않는다. 셀 수 없는 항목은
+///    아예 넣지 않는다(사장님 지시 2026-11-30).
+class _TrendData {
+  const _TrendData({
+    required this.year,
+    required this.labels,
+    required this.cur,
+    required this.prev,
+    required this.hasPrev,
+    required this.analysis,
+  });
+
+  final int year;
+  final List<String> labels;
+  final List<double> cur;
+  final List<double> prev;
+  final bool hasPrev;
+  final List<String> analysis;
+
+  bool get isEmpty => labels.isEmpty;
+  double get total => cur.fold<double>(0, (s, v) => s + v);
+  double get prevTotal => prev.fold<double>(0, (s, v) => s + v);
+  double get diff => total - prevTotal;
+
+  static const _none = _TrendData(
+    year: 0,
+    labels: <String>[],
+    cur: <double>[],
+    prev: <double>[],
+    hasPrev: false,
+    analysis: <String>[],
+  );
+
+  static _TrendData from(List<ReceiptModel> rs) {
+    if (rs.isEmpty) return _none;
+
+    // 가장 최근 자료가 있는 해를 '올해' 로 본다.
+    var year = rs.first.date.year;
+    for (final r in rs) {
+      if (r.date.year > year) year = r.date.year;
+    }
+    // 그 해에 자료가 있는 마지막 달까지만 그린다.
+    var last = 0;
+    for (final r in rs) {
+      if (r.date.year == year && r.date.month > last) last = r.date.month;
+    }
+    if (last == 0) return _none;
+
+    final labels = <String>[];
+    final cur = <double>[];
+    final prev = <double>[];
+    for (var m = 1; m <= last; m++) {
+      labels.add('$m월');
+      var a = 0.0, b = 0.0;
+      for (final r in rs) {
+        if (r.date.month != m) continue;
+        if (r.date.year == year) a += r.totalAmount;
+        if (r.date.year == year - 1) b += r.totalAmount;
+      }
+      cur.add(a);
+      prev.add(b);
+    }
+    final hasPrev = prev.any((v) => v > 0);
+
+    return _TrendData(
+      year: year,
+      labels: labels,
+      cur: cur,
+      prev: prev,
+      hasPrev: hasPrev,
+      analysis: _analyze(rs, year, last, cur, prev, hasPrev),
+    );
+  }
+
+  /// 셀 수 있는 문장만 만든다. 조건이 안 되면 그 줄은 빠진다.
+  static List<String> _analyze(List<ReceiptModel> rs, int year, int last,
+      List<double> cur, List<double> prev, bool hasPrev) {
+    final out = <String>[];
+    final used = <int>[];           // 자료가 있는 달(1부터)
+    for (var i = 0; i < cur.length; i++) {
+      if (cur[i] > 0) used.add(i + 1);
+    }
+    if (used.isEmpty) return out;
+
+    final sum = cur.fold<double>(0, (s, v) => s + v);
+
+    // ① 전년 동기 대비 증감 % — 작년 같은 기간 자료가 있을 때만.
+    if (hasPrev) {
+      final p = prev.fold<double>(0, (s, v) => s + v);
+      if (p > 0) {
+        final pct = (sum - p) / p * 100;
+        out.add('선택 기간 매입은 전년 동기보다 '
+            '${pct.abs().toStringAsFixed(1)}% '
+            '${pct >= 0 ? '늘었어요' : '줄었어요'}.');
+      }
+    }
+
+    // ② 증가폭이 가장 큰 달 · 가장 많이 줄어든 달 — 2개월 이상일 때만.
+    if (used.length >= 2) {
+      int? upM, downM;
+      double up = 0, down = 0;
+      for (var k = 1; k < used.length; k++) {
+        final a = cur[used[k - 1] - 1], b = cur[used[k] - 1];
+        if (a <= 0) continue;
+        final pct = (b - a) / a * 100;
+        if (upM == null || pct > up) {
+          up = pct;
+          upM = used[k];
+        }
+        if (downM == null || pct < down) {
+          down = pct;
+          downM = used[k];
+        }
+      }
+      if (upM != null && up > 0 && downM != null && down < 0) {
+        out.add('$upM월 증가폭이 가장 크고 (+${up.round()}%), '
+            '$downM월 지출은 ${down.abs().round()}% 줄었어요.');
+      } else if (upM != null && up > 0) {
+        out.add('$upM월 증가폭이 가장 컸어요 (+${up.round()}%).');
+      } else if (downM != null && down < 0) {
+        out.add('$downM월 지출이 ${down.abs().round()}% 로 가장 많이 줄었어요.');
+      }
+    }
+
+    // ③ 기간 한 달 평균 매입.
+    out.add('기간 중 월 평균 매입은 ${_won(sum / used.length)}이에요.');
+
+    // ④ 최근 3개월 증가세 / 감소세 — 3개월 이상일 때만.
+    if (used.length >= 3) {
+      final t = used.sublist(used.length - 3).map((m) => cur[m - 1]).toList();
+      if (t[0] < t[1] && t[1] < t[2]) {
+        out.add('최근 3개월은 증가세예요.\n매입이 늘어난 까닭을 한 번 살펴보세요.');
+      } else if (t[0] > t[1] && t[1] > t[2]) {
+        out.add('최근 3개월은 감소세예요.\n재고가 부족하지 않은지 함께 확인해보세요.');
+      }
+    }
+
+    // ⑤ 변동이 가장 큰 품목군 — 품목 자료가 있을 때만.
+    final half = used.length ~/ 2;
+    if (half >= 1) {
+      final early = <String, double>{};
+      final late_ = <String, double>{};
+      for (final r in rs) {
+        if (r.date.year != year) continue;
+        final idx = used.indexOf(r.date.month);
+        if (idx < 0) continue;
+        final box = idx < half ? early : late_;
+        for (final it in r.items) {
+          final g = MonthlyInsight.groupOf(it.name).label;
+          box[g] = (box[g] ?? 0) + it.quantity * it.unitPrice;
+        }
+      }
+      String? best;
+      double bestPct = 0;
+      for (final e in early.entries) {
+        if (e.value <= 0) continue;
+        final pct = ((late_[e.key] ?? 0) - e.value) / e.value * 100;
+        if (best == null || pct.abs() > bestPct.abs()) {
+          best = e.key;
+          bestPct = pct;
+        }
+      }
+      if (best != null && bestPct != 0) {
+        out.add('품목군 중 $best의 변동이 '
+            '${bestPct >= 0 ? '+' : '-'}${bestPct.abs().round()}%로 '
+            '가장 컸어요.');
+      }
+    }
+
+    return out;
+  }
+}
+
+/// 올해 실선 · 작년 점선. 두 줄을 같은 눈금에 겹쳐 그린다.
+class _TrendChart extends StatelessWidget {
+  const _TrendChart({
+    required this.cur,
+    required this.prev,
+    required this.showPrev,
+  });
+
+  final List<double> cur;
+  final List<double> prev;
+  final bool showPrev;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: double.infinity,
+        height: 110,
+        child: CustomPaint(
+          painter: _TrendPainter(cur: cur, prev: prev, showPrev: showPrev),
+        ),
+      );
+}
+
+class _TrendPainter extends CustomPainter {
+  _TrendPainter({
+    required this.cur,
+    required this.prev,
+    required this.showPrev,
+  });
+
+  final List<double> cur;
+  final List<double> prev;
+  final bool showPrev;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (cur.isEmpty) return;
+    var maxV = 0.0;
+    for (final v in cur) {
+      if (v > maxV) maxV = v;
+    }
+    if (showPrev) {
+      for (final v in prev) {
+        if (v > maxV) maxV = v;
+      }
+    }
+    if (maxV <= 0) maxV = 1;
+
+    const padY = 10.0;
+    final h = size.height - padY * 2;
+    final n = cur.length;
+    final stepX = n > 1 ? size.width / (n - 1) : 0.0;
+    Offset at(List<double> src, int i) => Offset(
+          n > 1 ? i * stepX : size.width / 2,
+          padY + h - (src[i] / maxV) * h,
+        );
+
+    if (showPrev && n > 1) {
+      final dash = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round
+        ..color = const Color(0x5937383C);
+      for (var i = 0; i < n - 1; i++) {
+        _dashLine(canvas, at(prev, i), at(prev, i + 1), dash);
+      }
+    }
+
+    final line = Path()..moveTo(at(cur, 0).dx, at(cur, 0).dy);
+    for (var i = 1; i < n; i++) {
+      final o = at(cur, i);
+      line.lineTo(o.dx, o.dy);
+    }
+    canvas.drawPath(
+      line,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.6
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round
+        ..color = FnColors.rose50,
+    );
+  }
+
+  /// 🔴 `dart:math` 를 들이지 않으려고 구간을 잘게 나눠 번갈아 긋는다.
+  void _dashLine(Canvas c, Offset a, Offset b, Paint p) {
+    const steps = 8;
+    for (var k = 0; k < steps; k += 2) {
+      final t0 = k / steps, t1 = (k + 1) / steps;
+      c.drawLine(
+        Offset(a.dx + (b.dx - a.dx) * t0, a.dy + (b.dy - a.dy) * t0),
+        Offset(a.dx + (b.dx - a.dx) * t1, a.dy + (b.dy - a.dy) * t1),
+        p,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TrendPainter o) =>
+      o.cur != cur || o.prev != prev || o.showPrev != showPrev;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
