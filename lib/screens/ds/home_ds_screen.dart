@@ -145,12 +145,10 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
         ? '찍어 두면 매입액과 품목 비중을 바로 정리해 드려요.'
         : (first == null ? '이번 달 매입을 정리하고 있어요.' : first.text);
     return _Tappable(
-      onTap: none
-          ? () {
-              FnTabIntent.request('scan');
-              Navigator.of(context).popUntil((r) => r.isFirst);
-            }
-          : (first == null ? null : () => _openInsight(first)),
+      // 2026-11-30 사장님 지시 — 눌러도 아무 화면으로 가지 않는다.
+      //    카드 표시는 그대로다. (`_Tappable` 은 onTap 이 null 이면
+      //    자식을 그대로 돌려주므로 모양이 한 픽셀도 안 바뀐다)
+      onTap: null,
       radius: FnHome.radius,
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 14, 16, 14),
@@ -235,7 +233,7 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
     return _Tappable(
       // 🔴 2026-11-30 사장님 지시 — 눌러도 아무 화면으로 가지 않는다.
       //    카드 표시는 그대로다. (`_Tappable` 은 onTap 이 null 이면
-      //    자식을 그대로 돌려주므로 모양이 한 픽셀도 안 바뀜다)
+      //    자식을 그대로 돌려주므로 모양이 한 픽셀도 안 바뀐다)
       onTap: null,
       radius: FnHome.coralRadius,
       // 🔴 #147 사장님 지적: "두번째 카드에도 데코가 들어가 있거든"
@@ -883,6 +881,9 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
     );
   }
 
+  // 알림 카드 연결을 끄면서 지금은 부르는 곣이 없다. 네 갈래 분기를
+  // 지우면 다시 잉기 어려워 그대로 두었다.
+  // ignore: unused_element
   void _openInsight(FnInsight it) {
     switch (it.target) {
       case FnInsightTarget.price:

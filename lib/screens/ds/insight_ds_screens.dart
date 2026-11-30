@@ -56,21 +56,28 @@ class TrendDsScreen extends StatelessWidget {
 
     return FnShell(
       navTitle: '월별 매입 추이',
+      // 시즌 매입 비교 화면과 **같은** 앱 공통 배경색이다.
+      // 지금까지는 배경도 흰색이라 흰 카드가 묻혀 구분이 안 됐다.
+      // 색을 새로 만들지 않고 `FnDs.bg` 를 그대로 쓴다.
+      bg: FnDs.bg,
       onBack: () => Navigator.of(context).pop(),
-      child: FnColumn(
-        gap: 14,
-        children: t.isEmpty
-            ? const [
-                _SeasonCard(
-                  child: Text('영수증을 찍으면 매입 추이가 보여요',
-                      style: FnDs.tsBody),
-                ),
-              ]
-            : [
-                _chartCard(t),
-                _sumCard(t),
-                if (t.analysis.isNotEmpty) _analysisCard(t),
-              ],
+      child: ColoredBox(
+        color: FnDs.bg,
+        child: FnColumn(
+          gap: 14,
+          children: t.isEmpty
+              ? const [
+                  _SeasonCard(
+                    child: Text('영수증을 찍으면 매입 추이가 보여요',
+                        style: FnDs.tsBody),
+                  ),
+                ]
+              : [
+                  _chartCard(t),
+                  _sumCard(t),
+                  if (t.analysis.isNotEmpty) _analysisCard(t),
+                ],
+        ),
       ),
     );
   }
