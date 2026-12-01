@@ -1143,6 +1143,15 @@ class _ShotPreviewDsScreenState extends State<_ShotPreviewDsScreen> {
               onPressed: _openCrop,
             ),
             const SizedBox(height: 10),
+            FnDsButton(
+              label: widget.isMulti
+                  ? '${widget.shotIndex}장 인식 시작'
+                  : '이 사진으로 인식',
+              size: FnDsButtonSize.large,
+              expand: true,
+              onPressed: () => Navigator.pop(context, 'scan'),
+            ),
+            const SizedBox(height: 10),
             if (widget.isMulti)
               Row(
                 children: [
@@ -1178,15 +1187,6 @@ class _ShotPreviewDsScreenState extends State<_ShotPreviewDsScreen> {
                 expand: true,
                 onPressed: () => Navigator.pop(context, 'retake'),
               ),
-            const SizedBox(height: 10),
-            FnDsButton(
-              label: widget.isMulti
-                  ? '${widget.shotIndex}장 인식 시작'
-                  : '이 사진으로 인식',
-              size: FnDsButtonSize.large,
-              expand: true,
-              onPressed: () => Navigator.pop(context, 'scan'),
-            ),
           ],
         ),
       ),
