@@ -211,13 +211,6 @@ String _won(num v) {
   return '${v < 0 ? '-' : ''}$b원';
 }
 
-/// 만 원 단위로 둥글게. (21만 원) 만 원이 안 되면 그냥 원으로 적는다.
-String _manWon(num v) {
-  final a = v.abs().round();
-  if (a >= 10000) return '${(a / 10000).round()}만 원';
-  return _won(a);
-}
-
 /// 추이 화면이 쓰는 모든 수치. **전부 사장님이 찍은 영수증으로 센다.**
 ///
 /// 🔴 고정 문장·샘플 숫자는 한 줄도 쓰지 않는다. 셀 수 없는 항목은
@@ -296,17 +289,16 @@ class _TrendData {
 
   /// 한 달 증감 한 줄.
   ///
-  /// 비율이 500% 를 넘으면 퍼센트 대신 **금액**으로 적는다.
-  /// 전달이 거의 0 원이면 비율이 수천 %로 튀어 못 읽는다.
-  static String _deltaLine(int m, double pct, double amt, bool up) {
-    if (pct.abs() > 500) {
-      return '$m월에 전달보다 ${_manWon(amt)} '
-          '${up ? '늘었어요' : '줄었어요'}.';
-    }
-    return up
-        ? '$m월 증가폭이 가장 컸어요 (+${pct.round()}%).'
-        : '$m월 지출이 ${pct.abs().round()}% 로 가장 많이 줄었어요.';
-  }
+  /// 🔴 시즌 매입 비교 화면과 **같은 표시**를 쓴다(#201).
+  ///    금액을 앞에 두고 퍼센트를 괄호로 붙인다. 퍼센트만 있으면
+  ///    얼마가 움직였는지 감이 안 온다.
+  ///      '6월에 전달보다 48만 원 더 썼어요 (+19%)'
+  ///    100% 를 넘기는 비율은 [fnDelta] 가 알아서 뺀다.
+  ///
+  /// [amt] 는 전달 대비 변화액, [base] 는 전달 금액이다.
+  static String _deltaLine(int m, double amt, double base, bool up) =>
+      '$m월에 전달보다 ${fnDelta(amt, base)} '
+      '${up ? '더' : '덜'} 썼어요.';
 
   /// 셀 수 있는 문장만 만든다. 조건이 안 되면 그 줄은 빠진다.
   static List<String> _analyze(List<ReceiptModel> rs, int year, int last,
@@ -324,22 +316,19 @@ class _TrendData {
     if (hasPrev) {
       final p = prev.fold<double>(0, (s, v) => s + v);
       if (p > 0) {
-        final pct = (sum - p) / p * 100;
-        // 비율이 너무 크면 "+1400%" 처럼 감이 안 온다. 금액으로 말씀드린다.
-        out.add(pct.abs() > 500
-            ? '선택 기간 매입은 전년 동기보다 '
-                '${_manWon(sum - p)} '
-                '${pct >= 0 ? '늘었어요' : '줄었어요'}.'
-            : '선택 기간 매입은 전년 동기보다 '
-                '${pct.abs().toStringAsFixed(1)}% '
-                '${pct >= 0 ? '늘었어요' : '줄었어요'}.');
+        // 금액을 앞에, 퍼센트를 괄호로. (시즌 화면과 같은 표시)
+        out.add('전년 동기보다 ${fnDelta(sum - p, p)} '
+            '${sum >= p ? '더' : '덜'} 썼어요.');
       }
     }
 
     // ② 증가폭이 가장 큰 달 · 가장 많이 줄어든 달 — 2개월 이상일 때만.
     if (used.length >= 2) {
+      // 고르는 기준은 예전 그대로 **비율**이다. 말로 적을 때만
+      // 금액을 앞에 내세운다.
       int? upM, downM;
-      double up = 0, down = 0, upAmt = 0, downAmt = 0;
+      double up = 0, down = 0;
+      double upAmt = 0, downAmt = 0, upBase = 0, downBase = 0;
       for (var k = 1; k < used.length; k++) {
         final a = cur[used[k - 1] - 1], b = cur[used[k] - 1];
         if (a <= 0) continue;
@@ -347,17 +336,21 @@ class _TrendData {
         if (upM == null || pct > up) {
           up = pct;
           upAmt = b - a;
+          upBase = a;
           upM = used[k];
         }
         if (downM == null || pct < down) {
           down = pct;
           downAmt = b - a;
+          downBase = a;
           downM = used[k];
         }
       }
-      if (upM != null && up > 0) out.add(_deltaLine(upM, up, upAmt, true));
+      if (upM != null && up > 0) {
+        out.add(_deltaLine(upM, upAmt, upBase, true));
+      }
       if (downM != null && down < 0) {
-        out.add(_deltaLine(downM, down, downAmt, false));
+        out.add(_deltaLine(downM, downAmt, downBase, false));
       }
     }
 
@@ -390,19 +383,20 @@ class _TrendData {
         }
       }
       String? best;
-      double bestPct = 0;
+      double bestPct = 0, bestAmt = 0, bestBase = 0;
       for (final e in early.entries) {
         if (e.value <= 0) continue;
         final pct = ((late_[e.key] ?? 0) - e.value) / e.value * 100;
         if (best == null || pct.abs() > bestPct.abs()) {
           best = e.key;
           bestPct = pct;
+          bestAmt = (late_[e.key] ?? 0) - e.value;
+          bestBase = e.value;
         }
       }
       if (best != null && bestPct != 0) {
         out.add('품목군 중 $best의 변동이 '
-            '${bestPct >= 0 ? '+' : '-'}${bestPct.abs().round()}%로 '
-            '가장 컸어요.');
+            '${fnDelta(bestAmt, bestBase)} 로 가장 컸어요.');
       }
     }
 
