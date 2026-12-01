@@ -58,6 +58,7 @@ class PanZoomPhoto extends StatefulWidget {
     this.background,
     this.quarterTurns = 0,
     this.onTap,
+    this.verticalPanOnly = false,
   });
 
   /// 실제로 그릴 위젯. `ReceiptPhoto` / `XFileImage` 등 무엇이든 된다.
@@ -90,6 +91,18 @@ class PanZoomPhoto extends StatefulWidget {
   /// 짧은 탭만 이쪽으로 온다.
   final VoidCallback? onTap;
 
+  /// 확대 없이 **세로로만** 미는 모드. (#204)
+  ///
+  /// 🔴 인식 결과 확인 화면처럼 사진 칸이 **스크롤되는 목록 안에**
+  ///    들어 있을 때 쓴다. `InteractiveViewer` 는 모든 방향 드래그를
+  ///    가로채서, 칸 안에서 끌면 바깥 목록이 전혀 안 움직이고 확대까지
+  ///    돼 버린다. 이 모드는 세로 스크롤 하나만 두어
+  ///    "칸 안 = 사진만 / 칸 밖 = 화면 전체" 가 또렷하게 갈린다.
+  ///
+  ///    기본값 false — 저장된 영수증 보기·수정 화면은 한 픽셀도
+  ///    달라지지 않는다.
+  final bool verticalPanOnly;
+
   @override
   State<PanZoomPhoto> createState() => _PanZoomPhotoState();
 }
@@ -103,6 +116,9 @@ class _PanZoomPhotoState extends State<PanZoomPhoto> {
 
   /// 회전/사진 교체 때 이동 상태를 초기화하기 위해 직접 들고 있는다.
   final _tc = TransformationController();
+
+  /// 세로 밀기 모드에서 쓰는 스크롤 위치.
+  final _sc = ScrollController();
 
   @override
   void didChangeDependencies() {
@@ -122,7 +138,11 @@ class _PanZoomPhotoState extends State<PanZoomPhoto> {
     if (old.quarterTurns != widget.quarterTurns) _reset();
   }
 
-  void _reset() => _tc.value = Matrix4.identity();
+  void _reset() {
+    _tc.value = Matrix4.identity();
+    // 회전하거나 사진이 바뀌면 보던 위치가 의미를 잃는다. 맨 위로.
+    if (_sc.hasClients) _sc.jumpTo(0);
+  }
 
   void _resolve() {
     final provider = widget.imageProvider;
@@ -150,6 +170,7 @@ class _PanZoomPhotoState extends State<PanZoomPhoto> {
   void dispose() {
     if (_listener != null) _stream?.removeListener(_listener!);
     _tc.dispose();
+    _sc.dispose();
     super.dispose();
   }
 
@@ -172,6 +193,31 @@ class _PanZoomPhotoState extends State<PanZoomPhoto> {
           // 폭을 꽉 채우고(= 기존 fitWidth 와 같은 느낌) 높이는 원본 비율대로.
           // 비율을 모르면 뷰포트 높이 그대로 → 이동량 0 (예전과 동일).
           final ch = a == null ? vh : (vw / a);
+
+          // 🔴 #204 세로로만 미는 모드. 칸 안에서 끌면 사진만
+          //    움직이고(안쪽 스크롤이 제스처를 가져간다), 칸 밖에서
+          //    끌면 바깥 화면이 그대로 스크롤된다. 확대는 없다.
+          if (widget.verticalPanOnly) {
+            return SingleChildScrollView(
+              controller: _sc,
+              physics: const ClampingScrollPhysics(),
+              child: SizedBox(
+                width: vw,
+                // 폭에 맞춘 높이(= BoxFit.fitWidth). 사진이 칸보다
+                // 짧으면 늘리지 않는다 — 밀 것이 없다.
+                height: ch < vh ? vh : ch,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onTap,
+                  child: RotatedBox(
+                    quarterTurns: widget.quarterTurns,
+                    child: widget.image,
+                  ),
+                ),
+              ),
+            );
+          }
+
           return InteractiveViewer(
             transformationController: _tc,
             minScale: 1,

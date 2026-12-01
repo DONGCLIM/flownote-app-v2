@@ -812,6 +812,10 @@ class _DraftPaneState extends State<_DraftPane> {
                   height: FnScan.resPhotoH,
                   background: FnScan.camBg,
                   quarterTurns: _rotation,
+                  // 🔴 #204 칸 높이는 그대로 두고, 사진은 칸 너비에
+                  //    맞춘다. 칸 안에서 위아래로 끌면 영수증 아래쪽
+                  //    품목 줄까지 볼 수 있다. 확대는 하지 않는다.
+                  verticalPanOnly: true,
                   imageProvider: XFileImage.providerOf(d.file),
                   onTap: _showFull,
                   image: XFileImage(

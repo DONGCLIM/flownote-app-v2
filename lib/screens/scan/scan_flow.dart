@@ -46,9 +46,14 @@ class ScanFlow {
     if (!await _ensureCamera(context)) return;
     if (!context.mounted) return;
 
-    final r = await Navigator.push<List<XFile>>(
-      context,
+    // 🔴 #204 **루트 네비게이터**에 띄운다. 탭 안쪽에 중첩
+    //    네비게이터가 생기면 촬영 화면이 하단 탭바 위 영역에만 끼워져
+    //    열려서 회원보다 작아진다. 지금은 중첩이 없지만, 여기서 못을
+    //    박아 두면 앞으로도 게스트·회원이 똑같은 전체 화면을 본다.
+    final r = await Navigator.of(context, rootNavigator: true)
+        .push<List<XFile>>(
       MaterialPageRoute(
+        fullscreenDialog: false,
         builder: (_) => ScanCameraDsScreen(
           mode: mode == _ScanMode.burst ? 'multi' : 'single',
           maxShots: sub.burstLimit,
