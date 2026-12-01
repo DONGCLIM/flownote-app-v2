@@ -60,63 +60,62 @@ void main() {
         matching: find.byType(TextField),
       );
 
-  group('스마트 사입 가이드 — 시안 문구', () {
-    testWidgets('제목과 맨 위 카드가 시안대로다', (t) async {
+  // \U0001F534 테스트에서는 Hive 를 안 열어 사입 리스트가 **한 건도 없다.**
+  //    그래서 허브는 '기록 없음' 모습으로 뜬다 — 그 상태를 확인한다. (#202)
+  group('스마트 사입 가이드 — 기록이 없을 때', () {
+    testWidgets('맨 위 카드가 리스트 만들기를 권한다', (t) async {
       await pump(t, const GuideDsScreen());
       expect(find.text('스마트 사입 가이드'), findsOneWidget);
       expect(find.text('이번 주 사입 준비'), findsOneWidget);
-      expect(find.text('예상 예산'), findsOneWidget);
-      expect(find.text('27.4만원'), findsOneWidget);
-      expect(find.text('금요일 사입 예정 · 3개 품목'), findsOneWidget);
-      expect(find.text('한도 400,000원'), findsOneWidget);
+      expect(find.text('이번 주 사입 리스트를 만들어볼까요?'), findsOneWidget);
     });
 
-    testWidgets('🔴 남은 금액 줄이 한 덩어리로 나온다', (t) async {
-      await pump(t, const GuideDsScreen());
-      // Text.rich 라 find.text 로는 안 잡힌다. 합쳐진 글자로 찾는다.
+    testWidgets('\U0001F534 0원·0건을 적지 않는다', (t) async {
+      await pumpTall(t, const GuideDsScreen());
+      for (final bad in ['0원', '0건', '0개 품목', '27.4만원']) {
+        expect(find.text(bad), findsNothing, reason: '$bad 가 보이면 거짓말이 된다');
+      }
+    });
+
+    testWidgets('숫자 줄 다섯 개가 모두 안내 문구다', (t) async {
+      await pumpTall(t, const GuideDsScreen());
+      expect(find.text(GuideDsScreen.emptyLine), findsNWidgets(5));
+    });
+
+    testWidgets('\U0001F534 기록이 없으면 막대도 없다', (t) async {
+      await pumpTall(t, const GuideDsScreen());
       expect(
-        find.byWidgetPredicate((w) =>
-            w is RichText && w.text.toPlainText() == '한도까지 12.6만원 남았어요'),
-        findsOneWidget,
+        find.descendant(
+            of: find.byType(ClipRRect), matching: find.byType(Expanded)),
+        findsNothing,
       );
     });
+  });
 
-    testWidgets('다섯 장의 메뉴 카드가 시안 순서대로 있다', (t) async {
+  group('스마트 사입 가이드 — 시안 문구', () {
+    testWidgets('다섯 장의 메뉴 카드가 질문으로 말을 건다', (t) async {
       await pumpTall(t, const GuideDsScreen());
-      for (final title in [
-        '시즌 매입 비교',
-        '원가 계산기',
-        '예산 검토',
-        '저장된 사입 리스트',
-        '사입 메모장',
+      for (final q in [
+        '작년 이맘때보다 많이 샀을까?',
+        '이 상품, 얼마에 팔아야 남을까?',
+        '이번 사입, 예산 안에 들어올까?',
+        '이번 주엔 뭘 사야 하지?',
+        '어떤 꽃으로 제작할지 그려볼까?',
       ]) {
-        expect(find.text(title), findsOneWidget, reason: '$title 카드가 없다');
+        expect(find.text(q), findsOneWidget, reason: '$q 카드가 없다');
       }
     });
 
     testWidgets('메뉴 카드 설명이 시안 문구 그대로다', (t) async {
       await pumpTall(t, const GuideDsScreen());
       for (final desc in [
-        '올해 매입을 전년 동기·월 평균과 비교해요.',
-        '꽃 조합과 수량으로 판매가와 마진을 계산해요.',
-        '직전 매입 단가로 예상 예산을 계산해요.',
-        '날짜별 사입 리스트와 예산을 확인해요.',
-        '사입 메모와 부케 스케치를 함께 기록해요.',
+        '올해 매입을 작년 같은 달과 비교해요',
+        '꽃 조합으로 판매가와 마진을 계산해요',
+        '사입 전에 예상 금액을 한도와 비교해요',
+        '이번 주에 살 꽃과 부자재를 정리해요',
+        '살 꽃을 적고 디자인을 스케치해요',
       ]) {
         expect(find.text(desc), findsOneWidget, reason: '$desc 가 없다');
-      }
-    });
-
-    testWidgets('메뉴 카드 아래 줄 숫자가 시안 그대로다', (t) async {
-      await pumpTall(t, const GuideDsScreen());
-      for (final s in [
-        '1~7월 +7.5%', '전년 동기 대비',
-        '권장가 307,200원', '마진 60%',
-        '한도 40만원 중 27.4만원', '69% 사용',
-        '3건 저장 · 1회 평균 13.8만원', '최근 07.24',
-        '마지막 기록 07.24', '메모 2줄',
-      ]) {
-        expect(find.text(s), findsOneWidget, reason: '$s 가 없다');
       }
     });
 
@@ -131,33 +130,32 @@ void main() {
   });
 
   group('스마트 사입 가이드 — 색과 치수', () {
-    testWidgets('🔴 예상 예산 금액이 코랄이다', (t) async {
+    testWidgets('\U0001F534 권하는 말이 코랄이다', (t) async {
       await pump(t, const GuideDsScreen());
-      expect(t.widget<Text>(find.text('27.4만원')).style!.color, FnDs.coral);
+      expect(
+        t.widget<Text>(find.text('이번 주 사입 리스트를 만들어볼까요?')).style!.color,
+        FnDs.coral,
+      );
     });
 
-    testWidgets('🔴 눈여겨볼 값만 코랄, 나머지는 회색이다', (t) async {
+    testWidgets('\U0001F534 아이콘이 40 짜리 연한 코랄 네모 안에 있다', (t) async {
       await pumpTall(t, const GuideDsScreen());
-      Color c(String s) => t.widget<Text>(find.text(s)).style!.color!;
-      expect(c('마진 60%'), FnDs.coral);
-      expect(c('69% 사용'), FnDs.coral);
-      expect(c('전년 동기 대비'), FnDs.sub);
-      expect(c('최근 07.24'), FnDs.sub);
-      expect(c('메모 2줄'), FnDs.sub);
+      final box = t.widget<Container>(find
+          .ancestor(
+              of: find.byIcon(Icons.calculate_outlined),
+              matching: find.byType(Container))
+          .first);
+      expect(box.constraints!.maxWidth, 40);
+      expect(box.constraints!.maxHeight, 40);
+      expect((box.decoration! as BoxDecoration).color, FnDs.coralFaint);
     });
 
-    testWidgets('🔴 막대가 68.5% 만큼만 차 있다', (t) async {
-      await pump(t, const GuideDsScreen());
-      final bars = t.widgetList<Expanded>(find.descendant(
-        of: find.byType(ClipRRect),
-        matching: find.byType(Expanded),
-      )).toList();
-      expect(bars.length, 2, reason: '막대가 채움/빈칸 두 조각이 아니다');
-      final fill = bars[0].flex / (bars[0].flex + bars[1].flex);
-      expect(fill, closeTo(0.685, 0.001));
+    testWidgets('\U0001F534 카드마다 오른쪽 끝 화살표가 있다', (t) async {
+      await pumpTall(t, const GuideDsScreen());
+      expect(find.byIcon(Icons.chevron_right_rounded), findsNWidgets(5));
     });
 
-    testWidgets('🔴 화면 좌우 여백이 기준(24)과 같다', (t) async {
+    testWidgets('\U0001F534 화면 좌우 여백이 기준(24)과 같다', (t) async {
       await pump(t, const GuideDsScreen());
       final lv = t.widget<ListView>(find.byType(ListView));
       final pad = lv.padding! as EdgeInsets;
@@ -201,16 +199,24 @@ void main() {
           reason: '빈 화면으로 보내면 고장난 것처럼 보인다');
     });
 
-    test('🔴 예시값이라는 사실이 코드에 적혀 있어야 한다', () {
+    test('🔴 허브 숫자에 예시값이 남아 있지 않다 (#202)', () {
       final src = _read('lib/screens/ds/insight_ds_screens.dart');
-      expect(src.contains('예시값'), isTrue);
+      final hub = src.substring(src.indexOf('class GuideDsScreen'),
+          src.indexOf('/// 시즌 매입 비교 — 사장님 시안'));
+      for (final old in [
+        '27.4만원', '12.6만원', '307,200원', '0.685', '07.24',
+      ]) {
+        expect(hub.contains(old), isFalse, reason: '$old 가 아직 박혀 있다');
+      }
+      expect(hub.contains('PurchaseListService.instance'), isTrue,
+          reason: '저장된 사입 리스트에서 숫자를 가져와야 한다');
     });
 
     test('🔴 나중에 붙일 기능 목록이 문서로 남아 있어야 한다', () {
       final doc = _read('docs/TODO_기능연결.md');
       expect(doc.contains('스마트 사입 가이드'), isTrue);
       for (final key in [
-        'budgetSpend', 'budgetRatio', '저장된 사입 리스트', '사입 메모장',
+        '저장된 사입 리스트', '사입 메모장',
       ]) {
         expect(doc.contains(key), isTrue, reason: '$key 가 문서에 없다');
       }
@@ -296,8 +302,6 @@ void main() {
       expect(find.text('이번 사입 한도'), findsOneWidget);
       // 가이드의 '한도 400,000원' 과 같은 값이어야 한다.
       expect(GuideDsScreen.defaultBudgetCap, 400000);
-      expect(GuideDsScreen.budgetCap.contains('400,000'), isTrue,
-          reason: '두 곳의 한도가 어긋났다');
     });
 
     testWidgets('🔴 "이번 주 사입 한도" 가 아니라 "이번 사입 한도" 다', (t) async {
@@ -2014,7 +2018,8 @@ void main() {
   group('저장된 사입 리스트 — 입구 (#190)', () {
     test('🔴 가이드 카드와 홈 칩이 저장된 사입 리스트로 간다', () {
       final guide = _read('lib/screens/ds/insight_ds_screens.dart');
-      expect(guide.contains("'saved' => const SavedListsDsScreen()"), isTrue);
+      expect(guide.contains("'saved' => SavedListsDsScreen(openId: openId)"),
+          isTrue);
 
       // 🔴 홈 바로가기 칩 '사입 리스트' — 전에는 가이드 목록으로 떨어졌다.
       final home = _read('lib/screens/ds/home_ds_screen.dart');
@@ -2175,7 +2180,8 @@ void main() {
       final guide = _read('lib/screens/ds/insight_ds_screens.dart');
       expect(guide.contains('SavedListsDsScreen(openId: list.id)'), isTrue);
       // 가이드 목록의 '저장된 사입 리스트' 도 연결됐다.
-      expect(guide.contains("'saved' => const SavedListsDsScreen()"), isTrue);
+      expect(guide.contains("'saved' => SavedListsDsScreen(openId: openId)"),
+          isTrue);
     });
 
     test('🔴 "이 리스트로 새로 만들기" 는 날짜를 내일로, 단가를 다시 잡는다', () {
