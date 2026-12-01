@@ -44,13 +44,15 @@ void main() {
           findsOneWidget);
     });
 
-    testWidgets('🔴 버튼 두 개 — 코랄 채움 + 외곽선', (tester) async {
+    testWidgets('🔴 버튼 세 개 — 코랄 채움 + 외곽선 둘', (tester) async {
       await pump(tester, const BizIntroDsScreen());
       expect(find.text('사업자등록증 촬영하기'), findsOneWidget);
+      // 2026-11-30 사장님 지시 — 이미 찍어 둔 사진도 쓰실 수 있어야 한다.
+      expect(find.text('갤러리에서 불러오기'), findsOneWidget);
       expect(find.text('직접 입력할게요'), findsOneWidget);
-      // 코랄 채움 1개
+      // 코랄 채움은 여전히 '촬영하기' 하나뿐이다.
       expect(boxOf(const Color(0xFFFF6D78)), findsOneWidget);
-      // 외곽선(흰 바탕 + 코랄 테두리) 1개
+      // 외곽선(흰 바탕 + 코랄 테두리) 은 갤러리·직접입력 둘이다.
       final outlined = find.byWidgetPredicate((w) {
         if (w is! Container) return false;
         final d = w.decoration;
@@ -60,7 +62,7 @@ void main() {
         final b = d.border;
         return b is Border && b.top.color == const Color(0xFFFF6D78);
       });
-      expect(outlined, findsOneWidget);
+      expect(outlined, findsNWidgets(2));
     });
 
     testWidgets('🔴 문구가 가운데 정렬이다 (시안 실측)', (tester) async {

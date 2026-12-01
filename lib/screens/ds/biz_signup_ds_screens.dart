@@ -9,6 +9,7 @@ import '../../design/fn_shell.dart';
 import '../../design/fn_signup_tokens.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/business_ocr_service.dart';
+import '../../services/gallery_intake.dart';
 import 'onboarding_ds_screens.dart' show FnBiz;
 import 'scan_camera_ds_screen.dart';
 import 'signup_parts.dart';
@@ -89,6 +90,13 @@ class BizIntroDsScreen extends StatelessWidget {
               onTap: () => _shoot(context),
             ),
             const SizedBox(height: FnSignup.gapBetweenButtons),
+            // 이미 찍어 둔 사진이나 캡처해 둔 등록증을 그대로 쓴다.
+            SignupButton(
+              label: '갤러리에서 불러오기',
+              style: SignupButtonStyle.outlined,
+              onTap: () => _fromGallery(context),
+            ),
+            const SizedBox(height: FnSignup.gapBetweenButtons),
             SignupButton(
               label: '직접 입력할게요',
               style: SignupButtonStyle.outlined,
@@ -134,10 +142,36 @@ class BizIntroDsScreen extends StatelessWidget {
     //    돌아왔는지" 만 보고 사진을 버렸다 — 그래서 인식할 게
     //    없어 고정 예시값이 띄웠다. (#197 ③ 진짜 원인)
     final shot = shots.first;
+    _toReading(context, shot is XFile ? shot : null);
+  }
+
+  /// 갤러리에서 등록증 사진을 고른다. (한 장만)
+  ///
+  /// 🔴 사진을 고르는 일은 스캔 탭이 쓰는 [GalleryIntake] 를
+  ///    **그대로 재사용**한다. 웹에서 image_picker 를 직접 부르면
+  ///    blob URL 이 사라져 "됐다 안 됐다" 하는 문제가 또 생긴다.
+  Future<void> _fromGallery(BuildContext context) async {
+    final intake = await GalleryIntake.pickAndPrepare(multiple: false);
+    if (!context.mounted || intake == null) return;   // 취소
+
+    if (intake.usable.isEmpty) {
+      showFnToast(
+        context,
+        '사진 파일을 읽을 수 없어요. 갤러리에서 한 번 열어 내려받은 뒤 다시 골라주세요',
+        type: FnToastType.error,
+        duration: const Duration(seconds: 5),
+      );
+      return;
+    }
+    _toReading(context, intake.usable.first);
+  }
+
+  /// 찍은 것이든 고른 것이든 **같은 인식 화면**으로 보낸다.
+  void _toReading(BuildContext context, XFile? shot) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => BizReadingDsScreen(
-          shot: shot is XFile ? shot : null,
+          shot: shot,
           fromProfile: fromProfile,
         ),
       ),
