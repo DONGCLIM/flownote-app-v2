@@ -33,6 +33,7 @@ class FnShell extends StatelessWidget {
     this.onBellTap,
     this.bellDot = false,
     this.floatingTabs = false,
+    this.guestBanner = true,
     required this.child,
   });
 
@@ -64,6 +65,13 @@ class FnShell extends StatelessWidget {
   /// 시안 실측: 좌우 여백 9.9dp, 높이 71.7dp, r 27dp,
   /// 화면 아래로 33.8dp 띄움.
   final bool floatingTabs;
+
+  /// 게스트 체험 띠를 이 화면 맨 위에 붙일지. (#203)
+  ///
+  /// 🔴 카메라 화면만 false 다. 띠가 세로를 먹으면 **촬영 영역이
+  ///    회원보다 작아져서** 같은 거리에서 영수증이 덜 들어온다.
+  ///    대신 남은 장수를 영상 위에 작게 띄운다.
+  final bool guestBanner;
 
   final Widget child;
 
@@ -114,7 +122,7 @@ class FnShell extends StatelessWidget {
           //    회원에게는 `SizedBox.shrink()` 라 **높이가 0** 이다 —
           //    회원 화면은 한 픽셀도 달라지지 않는다. 그래서 화면마다
           //    붙이지 않고 여기 한 곳에만 둔다(빠뜨릴 자리가 없다).
-          const FnGuestBanner(),
+          if (guestBanner) const FnGuestBanner(),
 
           // 체험 영수증이 기존 계정으로 안 옮겨졌을 때만 한 번 뜨는 줄.
           const FnMigrateSkippedNotice(),

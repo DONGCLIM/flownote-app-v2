@@ -12,6 +12,7 @@ import '../../design/fn_feedback.dart';
 import '../../services/file_saver.dart';
 import '../../services/gallery_intake.dart';
 import '../../services/camera_quality.dart';
+import '../../services/guest_service.dart';
 import '../../services/receipt_image_editor.dart';
 import 'receipt_crop_ds_screen.dart';
 import '../../widgets/xfile_image.dart';
@@ -514,6 +515,10 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
         navTitle: widget.navTitle,
         onBack: _onBack,
         bg: _bg,
+        // 🔴 #203 체험 띠를 여기서는 끈다. 띠가 세로를 먹으면
+        //    촬영 영역이 회원보다 작아진다. 남은 장수는 아래
+        //    `_GuestShotsLeft` 로 영상 위에 작게 띄운다.
+        guestBanner: false,
         trailing: [
           // 기존 기능 유지: 플래시 · 전후면 전환
           if (_ready && _flashSupported)
@@ -565,6 +570,13 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
                   ),
                 ),
               ),
+            ),
+            // 체험 중이신 분께만, 남은 장수를 작게. (#203)
+            const Positioned(
+              top: 40,
+              left: 0,
+              right: 0,
+              child: Center(child: _GuestShotsLeft()),
             ),
             // 하단 셔터 (영상 위에 떠 있다)
             Positioned(
@@ -1190,6 +1202,43 @@ class _ShotPreviewDsScreenState extends State<_ShotPreviewDsScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 카메라 화면 안에 작게 뜨는 "남은 스캔 N장". (#203)
+///
+/// \U0001F534 회원에게는 **아무것도 그리지 않는다**(높이 0). 체험 중일
+///    때만 보인다. 맨 위 코랄 띠 대신이라, 촬영 영역을 깎지 않도록
+///    영상 위에 겹쳐 띄운다.
+class _GuestShotsLeft extends StatelessWidget {
+  const _GuestShotsLeft();
+
+  @override
+  Widget build(BuildContext context) {
+    final g = GuestService.instance;
+    if (!g.isGuest) return const SizedBox.shrink();
+    return AnimatedBuilder(
+      animation: g,
+      builder: (context, _) {
+        if (!g.isGuest) return const SizedBox.shrink();
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: const Color(0x66000000),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            '체험 중 · 남은 스캔 ${g.scansLeft}장',
+            style: const TextStyle(
+              fontFamily: 'Pretendard',
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFFFFC9CE),
+            ),
+          ),
+        );
+      },
     );
   }
 }

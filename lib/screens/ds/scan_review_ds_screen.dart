@@ -676,6 +676,13 @@ class _DraftPaneState extends State<_DraftPane> {
     // 저장된 영수증 수정 화면(`ReceiptDetailScreen`)과 동일한 방식:
     // 영수증 이미지를 **상단에 고정**하고 아래 내용만 스크롤한다.
     // 원본과 대조하면서 수정하기 편하도록 하기 위한 구조다.
+    //
+    // 🔴 #203 체험 중일 때만 사진을 **같이 스크롤**시킨다.
+    //    맨 위 코랄 띠가 세로를 먹어서, 사진을 고정하면 아래 입력 칸이
+    //    가려져 원본과 대조하며 고칠 수가 없다. 회원 화면은 그대로다.
+    if (GuestService.instance.isGuest) {
+      return _scrollBody(warn, split, pinned: false);
+    }
     return Column(
       children: [
         _viewer(),
@@ -684,10 +691,11 @@ class _DraftPaneState extends State<_DraftPane> {
     );
   }
 
-  Widget _scrollBody(String? warn, TaxSplit split) {
+  Widget _scrollBody(String? warn, TaxSplit split, {bool pinned = true}) {
     return ListView(
       padding: EdgeInsets.zero,
       children: [
+        if (!pinned) _viewer(),
         Padding(
           padding: const EdgeInsets.all(16),
           child: Column(
