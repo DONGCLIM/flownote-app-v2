@@ -191,6 +191,17 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
   /// 기준이 아니다(#150 에서 분리했다).
   Size _frameSize = Size.zero;
 
+  /// 🔴 #205 한 번 정한 가이드 프레임을 **그대로 붙들어 둔다.**
+  ///
+  ///    전에는 그릴 때마다 지금 프리뷰 비율로 다시 쟀다. 그래서 한 장을
+  ///    찍고 돌아오면(프리뷰가 다시 열리면서 비율이 달라질 수 있다)
+  ///    촬영 칸이 방금 찍은 사진 모양에 맞춰 줄어들었다. 몇 번째 장이든
+  ///    첫 장과 같은 칸이어야 같은 거리에서 똑같이 찍을 수 있다.
+  ///
+  ///    화면 크기 자체가 바뀌면(회전·창 크기) 그때만 다시 잰다.
+  Size? _lockedFrame;
+  Size _lockedFor = Size.zero;
+
   /// 🔴 #150 화면에 **실제로 보인** 영상 영역의 가로/세로 비율.
   ///
   /// 세로 우선 배치라 4:3 기기에서는 좌우가 화면 밖으로 나간다.
@@ -201,6 +212,20 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
 
 
   bool get _isMulti => widget.mode == 'multi';
+
+  /// 체험 중이신가. (#205)
+  bool get _isGuest => GuestService.instance.isGuest;
+
+  /// 이번에 **실제로** 찍을 수 있는 장수.
+  ///
+  /// 🔴 체험 중이면 남은 체험 장수를 넘지 못한다. 5장 남았는데
+  ///    20장을 찍게 두면, 찍은 뒤에 15장이 통째로 버려진다.
+  ///    회원은 예전 그대로 [ScanCameraDsScreen.maxShots] 다.
+  int get _maxShots {
+    if (!_isGuest) return widget.maxShots;
+    final left = GuestService.instance.scansLeft;
+    return left < widget.maxShots ? left : widget.maxShots;
+  }
 
   @override
   void initState() {
@@ -337,8 +362,12 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
     final c = _controller;
     if (c == null || !c.value.isInitialized || _shooting) return;
 
-    if (_isMulti && _shots.length >= widget.maxShots) {
-      showFnToast(context, '한 번에 ${widget.maxShots}장까지 찍을 수 있어요',
+    if (_isMulti && _shots.length >= _maxShots) {
+      showFnToast(
+          context,
+          _isGuest
+              ? '체험은 $_maxShots장까지 찍을 수 있어요'
+              : '한 번에 $_maxShots장까지 찍을 수 있어요',
           type: FnToastType.warning);
       return;
     }
@@ -498,6 +527,13 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
 
   String get _badge {
     if (widget.badgeLabel != null) return widget.badgeLabel!;
+    // 🔴 #205 체험 중이면 플랜 장수(20장)가 아니라 **남은 체험
+    //    장수**를 알려 드린다. 20장을 보여 주면 다 찍을 수 있는 줄
+    //    아시는데, 실제로는 남은 만큼만 저장된다.
+    if (_isGuest) {
+      final left = GuestService.instance.scansLeft - _shots.length;
+      return '체험 남은 스캔 ${left < 0 ? 0 : left}장';
+    }
     if (!_isMulti) return '단일 촬영';
     return _shots.isEmpty
         ? '연속 촬영 · 최대 ${widget.maxShots}장'
@@ -516,8 +552,8 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
         onBack: _onBack,
         bg: _bg,
         // 🔴 #203 체험 띠를 여기서는 끈다. 띠가 세로를 먹으면
-        //    촬영 영역이 회원보다 작아진다. 남은 장수는 아래
-        //    `_GuestShotsLeft` 로 영상 위에 작게 띄운다.
+        //    촬영 영역이 회원보다 작아진다. 남은 장수는 위쪽
+        //    배지가 대신 알려 준다(#205).
         guestBanner: false,
         trailing: [
           // 기존 기능 유지: 플래시 · 전후면 전환
@@ -571,13 +607,8 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
                 ),
               ),
             ),
-            // 체험 중이신 분께만, 남은 장수를 작게. (#203)
-            const Positioned(
-              top: 40,
-              left: 0,
-              right: 0,
-              child: Center(child: _GuestShotsLeft()),
-            ),
+            // 🔴 #205 체험 남은 장수는 위 배지가 말해 준다.
+            //    #203 에서 따로 띄우던 알약은 같은 말이 두 번 나와서 뺐다.
             // 하단 셔터 (영상 위에 떠 있다)
             Positioned(
               left: 20,
@@ -779,7 +810,14 @@ class _ScanCameraDsScreenState extends State<ScanCameraDsScreen>
         if (gw / gh > frameAspect) {
           gw = gh * frameAspect;
         }
-        _frameSize = Size(gw, gh);
+        // 🔴 #205 첫 계산값을 붙들어 둔다. 두 번째 장부터 칸이
+        //    작아지던 원인이 여기였다.
+        final slot = Size(box.maxWidth, box.maxHeight);
+        if (_lockedFrame == null || _lockedFor != slot) {
+          _lockedFrame = Size(gw, gh);
+          _lockedFor = slot;
+        }
+        _frameSize = _lockedFrame!;
         // 보이는 영역(= 잘린 뒤 실제로 눈에 들어온 사각형)의 비율.
         _shownAspect = visW / visH;
 
@@ -1202,43 +1240,6 @@ class _ShotPreviewDsScreenState extends State<_ShotPreviewDsScreen> {
           ],
         ),
       ),
-    );
-  }
-}
-
-/// 카메라 화면 안에 작게 뜨는 "남은 스캔 N장". (#203)
-///
-/// \U0001F534 회원에게는 **아무것도 그리지 않는다**(높이 0). 체험 중일
-///    때만 보인다. 맨 위 코랄 띠 대신이라, 촬영 영역을 깎지 않도록
-///    영상 위에 겹쳐 띄운다.
-class _GuestShotsLeft extends StatelessWidget {
-  const _GuestShotsLeft();
-
-  @override
-  Widget build(BuildContext context) {
-    final g = GuestService.instance;
-    if (!g.isGuest) return const SizedBox.shrink();
-    return AnimatedBuilder(
-      animation: g,
-      builder: (context, _) {
-        if (!g.isGuest) return const SizedBox.shrink();
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: const Color(0x66000000),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            '체험 중 · 남은 스캔 ${g.scansLeft}장',
-            style: const TextStyle(
-              fontFamily: 'Pretendard',
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: Color(0xFFFFC9CE),
-            ),
-          ),
-        );
-      },
     );
   }
 }
