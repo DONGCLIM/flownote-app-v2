@@ -124,6 +124,15 @@ class VendorTaxService extends ChangeNotifier {
     if (isExempt(vendor)) {
       return TaxSplit(supply: amount, vat: 0, total: amount, exempt: true);
     }
+    return splitTaxable(amount);
+  }
+
+  /// **과세로 확정된** 금액을 공급가액/부가세로 쪼갠다.
+  ///
+  /// 🔴 매입처 이름을 보지 않는다. 부르는 쪽이 이미 과세라고 정한 경우에만
+  ///    쓴다(스캔 화면에서 사장님이 '과세' 를 직접 누르신 경우).
+  ///    계산식은 위 [split] 과 **완전히 같다** — 식을 두 벌 두지 않는다.
+  TaxSplit splitTaxable(double amount) {
     final supply = (amount / 1.1).roundToDouble();
     return TaxSplit(
       supply: supply,

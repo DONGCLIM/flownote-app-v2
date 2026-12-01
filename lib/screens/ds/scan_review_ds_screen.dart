@@ -1632,9 +1632,11 @@ class _DraftPaneState extends State<_DraftPane> {
 
   /// 과세 구분 (기존 기능 유지) — 시안 카드 톤에 맞춰 다시 그린다.
   Widget _taxCard(TaxSplit split) {
+    // 🔴 매입처 이름으로 짐작하지 않는다. 이 영수증이 들고 있는 값을 쓰고,
+    //    고르신 적이 없으면 **면세**다. (사장님 지시 2026-12-01)
     final svc = VendorTaxService.instance;
     final vendor = d.storeName.trim();
-    final t = svc.typeOf(vendor);
+    final t = d.taxType;
     return FnCard(
       bordered: true,
       child: Column(
@@ -1659,7 +1661,11 @@ class _DraftPaneState extends State<_DraftPane> {
                     size: FnDsChipSize.small,
                     active: t == v,
                     onTap: () async {
-                      await svc.setType(vendor, v);
+                      // 이 영수증에 먼저 적는다 — 화면이 바로 바뀐다.
+                      d.taxChoice = v;
+                      // 매입처 기억은 예전 그대로 남긴다. 저장한 뒤
+                      // 영수증 상세 화면이 이 값을 보고 그린다.
+                      if (vendor.isNotEmpty) await svc.setType(vendor, v);
                       _touch();
                     },
                   ),

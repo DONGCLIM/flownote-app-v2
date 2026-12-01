@@ -96,8 +96,24 @@ class ScanDraft {
   bool get isFailed => status == ScanDraftStatus.failed;
   bool get hasItems => items.isNotEmpty;
 
-  TaxType get taxType => VendorTaxService.instance.typeOf(storeName);
-  TaxSplit get split => VendorTaxService.instance.split(storeName, total);
+  /// 사장님이 이 영수증에서 **직접 고르신** 과세 구분. 안 고르셨으면 null.
+  ///
+  /// 🔴 사장님 지시(2026-12-01) — 찍을 때마다 선택이 달라지면 안 된다.
+  ///    예전에는 `VendorTaxService.typeOf()` 가 매입처 이름으로 짐작해서
+  ///    '원예'·'플러스' 같은 글자만 들어가도 과세로 잡혔다. 이제 **항상
+  ///    면세로 시작**하고, 과세는 손으로 누르셔야 바뀐다.
+  TaxType? taxChoice;
+
+  /// 이 영수증의 과세 구분. 고르신 적이 없으면 **면세**다.
+  ///
+  /// 🔴 OCR 이 짐작한 값은 여기에 쓰지 않는다. 틀린 짐작을 기본으로
+  ///    깔아 두면 그대로 저장되어 정산서 숫자가 어긋난다.
+  TaxType get taxType => taxChoice ?? TaxType.exempt;
+
+  /// 공급가액·부가세 쪼개기. 계산식은 기존 서비스 것을 그대로 쓴다.
+  TaxSplit get split => taxType == TaxType.exempt
+      ? TaxSplit(supply: total, vat: 0, total: total, exempt: true)
+      : VendorTaxService.instance.splitTaxable(total);
 
   /// **저장을 막아야 하는 상태인가.**
   ///
