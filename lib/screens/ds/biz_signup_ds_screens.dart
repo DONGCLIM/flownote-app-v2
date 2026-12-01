@@ -184,7 +184,23 @@ class BizReadingDsScreenState extends State<BizReadingDsScreen>
       vsync: this,
       duration: const Duration(milliseconds: 2400),
     )..forward();
-    _recognize();
+
+    // 사진이 없으면 부를 곳이 없다. 아직 트리에 붙기 전이라
+    // setState 를 부르지 않고 값만 바꾼다 — 첫 빌드가 알아서 그린다.
+    if (widget.shot == null) {
+      _ocrDone = true;
+    } else {
+      _recognize();
+    }
+  }
+
+  @override
+  void dispose() {
+    // 🔴 이 두 줄이 빠져 있었다. 막대를 버리지 않으니 화면이
+    //    사라진 뒤에도 프레임을 계속 달라고 했다.
+    _c.stop();      // 먼저 멈추고
+    _c.dispose();   // 그 다음 버린다
+    super.dispose();
   }
 
   /// 🔴 진짜 인식. 막대가 차는 동안 동시에 돌린다.
@@ -192,10 +208,7 @@ class BizReadingDsScreenState extends State<BizReadingDsScreen>
   /// 실패해도 화면을 막지 않는다 — 읽힌 칸만 들고 다음으로 간다.
   Future<void> _recognize() async {
     final shot = widget.shot;
-    if (shot == null) {
-      if (mounted) setState(() => _ocrDone = true);
-      return;
-    }
+    if (shot == null) return;          // 부르는 쪽이 이미 걸러 낸다
     final r = await BusinessOcrService().recognize(xFile: shot);
     if (!mounted) return;
     setState(() {
