@@ -1,10 +1,10 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
+import 'api_key_service.dart';
 import 'receipt_image_editor.dart';
 
 /// 사업자등록증 인식 결과.
@@ -88,10 +88,6 @@ class BusinessInfoResult {
 /// 영수증 OCR 과 같은 Gemini 엔드포인트를 쓰지만 프롬프트/스키마가 달라
 /// 별도 서비스로 분리했다.
 class BusinessOcrService {
-  static const String _compiledKey = String.fromEnvironment(
-    'GEMINI_API_KEY',
-    defaultValue: '',
-  );
 
   /// OCR 로 보내는 사진의 긴 변(px).
   ///
@@ -99,15 +95,16 @@ class BusinessOcrService {
   static const int trimLongSide = 2000;
 
   static const String _baseUrl =
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
+      'https://generativelanguage.googleapis.com/v1beta/models';
 
-  Future<String?> _resolveApiKey() async {
-    if (_compiledKey.isNotEmpty) return _compiledKey;
-    final prefs = await SharedPreferences.getInstance();
-    final k = prefs.getString('gemini_api_key');
-    if (k != null && k.trim().isNotEmpty) return k.trim();
-    return null;
-  }
+  /// 🔴 모델 이름을 여기에 직접 적지 않는다.
+  ///
+  /// 예전에는 `gemini-2.0-flash` 를 박아 두었는데, 구글이 그 모델을
+  /// 내리면서 **HTTP 404 "no longer available"** 가 나고 인식이 통째로
+  /// 죽었다. 영수증 OCR 은 `ApiKeyService` 에서 읽어 써서 멀짱했다.
+  /// 둘이 같은 곳을 보게 해 두면 다음에 모델을 바꿀 때 한 군데만
+  /// 고치면 된다. (프롬프트는 여전히 따로다 — 영수증 설정은 안 건드린다)
+  Future<String?> _resolveApiKey() => ApiKeyService.resolveGeminiKey();
 
   /// 사업자등록증 **전용** 설정. 영수증 OCR 설정과 완전히 분리돼 있다.
   ///
@@ -194,15 +191,20 @@ class BusinessOcrService {
         },
       });
 
+      final model = ApiKeyService.defaultModel;
       final res = await http
           .post(
-            Uri.parse('$_baseUrl?key=$key'),
+            Uri.parse('$_baseUrl/$model:generateContent?key=$key'),
             headers: {'Content-Type': 'application/json'},
             body: body,
           )
           .timeout(const Duration(seconds: 40));
 
       if (res.statusCode != 200) {
+        // 🔴 이유를 로그에 남긴다. 404(모델 내려감)를 그냥 "서버
+        //    오류" 로만 보여 주니, 무엇이 틀렸는지 알 길이 없었다.
+        debugPrint('[biz-ocr] HTTP ${res.statusCode} '
+            '모델=$model ${res.body}');
         return BusinessInfoResult.error(
             '인식 서버 오류 (${res.statusCode}). 잠시 후 다시 시도해 주세요.');
       }

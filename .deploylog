@@ -151,14 +151,14 @@ package:ffi/src/utf8.dart 6:1 - 'dart:ffi' can't be imported when compiling to W
 Consider addressing these issues to enable wasm builds. See docs for more info: https://docs.flutter.dev/platform-integration/web/wasm
 
 Use --no-wasm-dry-run to disable these warnings.
-Font asset "MaterialIcons-Regular.otf" was tree-shaken, reducing it from 1645184 to 20932 bytes (98.7% reduction). Tree-shaking can be disabled by providing the --no-tree-shake-icons flag when building your app.
 Font asset "CupertinoIcons.ttf" was tree-shaken, reducing it from 257628 to 1472 bytes (99.4% reduction). Tree-shaking can be disabled by providing the --no-tree-shake-icons flag when building your app.
-Compiling lib/main.dart for the Web...                             94.7s
+Font asset "MaterialIcons-Regular.otf" was tree-shaken, reducing it from 1645184 to 20932 bytes (98.7% reduction). Tree-shaking can be disabled by providing the --no-tree-shake-icons flag when building your app.
+Compiling lib/main.dart for the Web...                             88.0s
 ✓ Built build/web
 
 ==> 결과물:
 48M	build/web
--rw-r--r-- 1 user user 5966565 Dec  1 11:58 build/web/main.dart.js
+-rw-r--r-- 1 user user 5967346 Dec  1 12:06 build/web/main.dart.js
 
 ==> 주입 검증 (#165 재발 방지)
    OK  GEMINI_API_KEY 이 번들에 들어갔습니다
@@ -172,7 +172,7 @@ Compiling lib/main.dart for the Web...                             94.7s
 i  deploying hosting
 i  hosting[flownote-404ef]: beginning deploy...
 i  hosting[flownote-404ef]: found 54 files in build/web
-i  hosting: uploading new files [0/3] (0%)
+i  hosting: adding files to version [0/54] (0%)
 i  hosting: upload complete
 ✔  hosting[flownote-404ef]: file upload complete
 i  hosting[flownote-404ef]: finalizing version...
