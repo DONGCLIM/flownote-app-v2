@@ -111,34 +111,27 @@ void main() {
       expect(p.valueColor!.value, const Color(0xFFFF6D78));
     });
 
-    testWidgets('🔴 다 읽기 전에는 결과 버튼을 누를 수 없다', (tester) async {
+    testWidgets('🔴 다 읽으면 누르지 않아도 알아서 넘어간다', (tester) async {
+      // 2026-12-01 사장님 지시 — "굳이 일을 두 번 함".
+      //    예전에는 [인식 결과 확인하기] 를 또 눌러야 했다.
       await pump(tester, const BizReadingDsScreen());
       await tester.pump(const Duration(milliseconds: 100));
+
       final st = tester.state<BizReadingDsScreenState>(
           find.byType(BizReadingDsScreen));
       expect(st.progress, lessThan(1.0));
-      // 🔴 화면 전환으로 확인하면 안 된다. `pushReplacement` 는 애니메이션
-      //    동안 이전 화면이 트리에 남아 있어서, 버튼을 항상 활성으로 바꿔도
-      //    `findsOneWidget` 이 통과해 버린다(사보타주로 확인함).
-      //    그래서 **버튼의 onTap 이 null 인지**를 직접 본다.
-      final btn = tester.widget<SignupButton>(
-        find.ancestor(
-          of: find.text('인식 결과 확인하기'),
-          matching: find.byType(SignupButton),
-        ),
-      );
-      expect(btn.onTap, isNull,
-          reason: '인식이 안 끝났는데 결과 버튼을 누를 수 있다 — 빈 결과가 뜬다');
+      // 누를 버튼 자체가 없다. 기다려 달라는 한 줄만 높인다.
+      expect(find.text('인식 결과 확인하기'), findsNothing);
+      expect(find.text('읽기가 끝나면 바로 보여 드릴게요.'), findsOneWidget);
+      // 아직 읽는 중이니 화면은 그대로다.
+      expect(find.byType(BizConfirmDsScreen), findsNothing);
 
-      // 다 읽은 뒤에는 눌릴 수 있어야 한다.
+      // 막대가 다 차면 스스로 결과 화면으로 간다.
+      //    (사진이 null 이라 서버를 부르지 않고 막대만 기다린다)
       await tester.pump(const Duration(milliseconds: 2500));
-      final btn2 = tester.widget<SignupButton>(
-        find.ancestor(
-          of: find.text('인식 결과 확인하기'),
-          matching: find.byType(SignupButton),
-        ),
-      );
-      expect(btn2.onTap, isNotNull, reason: '다 읽었는데도 버튼이 죽어 있다');
+      await tester.pumpAndSettle();
+      expect(find.byType(BizConfirmDsScreen), findsOneWidget,
+          reason: '다 읽었는데 결과 화면으로 넘어가지 않았다');
     });
 
     testWidgets('🔴 퍼센트가 숫자로 표시된다', (tester) async {
@@ -612,16 +605,15 @@ void main() {
       tester.view.physicalSize = const Size(375, 667);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        const MaterialApp(home: BizReadingDsScreen()),
-      );
-      await tester.pump();
+      // 확인 화면으로 자동으로 넘어가므로 Provider 가 있어야 한다.
+      await pump(tester, const BizReadingDsScreen());
       expect(tester.takeException(), isNull,
           reason: '작은 화면에서 레이아웃이 넘쳤다');
-      final btn = tester.getRect(find.text('인식 결과 확인하기'));
-      expect(btn.bottom, lessThan(667));
+      final line = tester.getRect(find.text('읽기가 끝나면 바로 보여 드릴게요.'));
+      expect(line.bottom, lessThan(667));
       // 애니메이션 타이머를 끝내 둔다(안 그러면 테스트가 안 끝난다).
       await tester.pump(const Duration(milliseconds: 2600));
+      await tester.pumpAndSettle();
     });
   });
 }

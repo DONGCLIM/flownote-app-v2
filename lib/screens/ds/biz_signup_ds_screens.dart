@@ -221,11 +221,27 @@ class BizReadingDsScreenState extends State<BizReadingDsScreen>
 
     // 사진이 없으면 부를 곳이 없다. 아직 트리에 붙기 전이라
     // setState 를 부르지 않고 값만 바꾼다 — 첫 빌드가 알아서 그린다.
+    // 막대가 다 차면 그때 넘어갈지 본다. (서버 답이 먼저 와 있을 수도 있다)
+    _c.addStatusListener((st) {
+      if (st == AnimationStatus.completed) _goIfReady();
+    });
+
     if (widget.shot == null) {
       _ocrDone = true;
     } else {
       _recognize();
     }
+  }
+
+  /// 막대도 다 차고 서버 답도 왔으면 **스스로** 결과 화면으로 넘어간다.
+  ///
+  /// 🔴 사장님 지시(2026-12-01) — 버튼을 또 누르게 하지 않는다.
+  ///    둘 중 늦게 끝나는 쪽이 이 함수를 부르고, `_moved` 로 한 번만 넘긴다.
+  bool _moved = false;
+  void _goIfReady() {
+    if (_moved || !mounted || !_done) return;
+    _moved = true;
+    _goNext();
   }
 
   @override
@@ -249,6 +265,7 @@ class BizReadingDsScreenState extends State<BizReadingDsScreen>
       _result = r;
       _ocrDone = true;
     });
+    _goIfReady();          // 막대가 이미 다 찼다면 여기서 바로 넘어간다
   }
 
   /// 0.0 ~ 1.0
@@ -311,13 +328,17 @@ class BizReadingDsScreenState extends State<BizReadingDsScreen>
             const SizedBox(height: FnSignup.gapSubToVerifyButton),
             _progressCard(),
             const SizedBox(height: FnSignup.gapBetweenButtons),
-            AnimatedBuilder(
-              animation: _c,
-              builder: (_, __) => SignupButton(
-                label: '인식 결과 확인하기',
-                style: SignupButtonStyle.outlined,
-                // 다 읽기 전에는 누를 수 없다(빈 결과가 뜨는 걸 막는다).
-                onTap: _done ? _goNext : null,
+            // 다 읽으면 알아서 넘어간다. 누를 것이 없으므로 버튼 대신
+            // 기다려 달라는 한 줄만 둔다.
+            const Center(
+              child: Text(
+                '읽기가 끝나면 바로 보여 드릴게요.',
+                style: TextStyle(
+                  fontFamily: 'Pretendard',
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: FnSignup.subtle,
+                ),
               ),
             ),
           ],
