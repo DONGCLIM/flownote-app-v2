@@ -21,7 +21,7 @@ import 'saved_lists_ds_screen.dart';
 ///   [←] 사입 메모장
 ///   사입 갈 때 챙길 것과 주문 메모를 적고, 부케 모양이나 꽃 배치를
 ///   그려 기록해요.
-///   ┌ 사입 날짜 [2026.07.24 (금)]   목적 [주말 부케 3건 대비] ┐  _MemoHeadCard
+///   11.26 (목) · 주말 부케 3건 ✎                      _MemoHeadLine
 ///   ( 메모 3/5 )( 스케치 • )                        _MemoTabs
 ///   ┌─────────────────────────────── 화면 아래까지 ┐
 ///   │ ○ 금요일 웨딩 부케 3개 — 화이트 위주          │  메모 탭
@@ -99,6 +99,9 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
   /// 메모 줄들. 글칸 하나와 체크 하나가 한 줄을 이룬다.
   final List<_MemoRow> _rows = [];
 
+  /// 메모 목록 스크롤. 커서가 있는 줄을 따라가는 데 쓴다. (#207)
+  final _memoScroll = ScrollController();
+
   final _purpose = TextEditingController();
   DateTime _date = DateTime.now();
 
@@ -152,10 +155,19 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
     final raw = _list?.memo ?? '';
     final lines = MemoText.parse(raw);
     for (final l in lines) {
-      _rows.add(_MemoRow(line: l, onChanged: _onTyped));
+      _rows.add(_newRow(line: l));
     }
     // 빈 메모라도 적을 줄 하나는 있어야 한다.
-    if (_rows.isEmpty) _rows.add(_MemoRow(onChanged: _onTyped));
+    if (_rows.isEmpty) _rows.add(_newRow());
+  }
+
+  /// 줄 하나를 만든다. 포커스를 받으면 그 줄을 화면 안으로 끌어온다. (#207)
+  _MemoRow _newRow({MemoLine? line}) {
+    final row = _MemoRow(line: line, onChanged: _onTyped);
+    row.focus.addListener(() {
+      if (row.focus.hasFocus) _revealFocused();
+    });
+    return row;
   }
 
   @override
@@ -170,12 +182,38 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
     for (final r in _rows) {
       r.dispose();
     }
+    _memoScroll.dispose();
     super.dispose();
+  }
+
+  /// 커서가 있는 줄을 화면 안으로 끌어온다. (#207)
+  ///
+  /// 🔴 키보드가 올라오면 보이는 높이가 절반으로 줄어, 쓰고 있는
+  ///    줄이 키보드 뒤로 숨는다. 글칸이 포커스를 받을 때마다 그 줄을
+  ///    화면 안으로 밀어 넣는다.
+  void _revealFocused() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      for (final r in _rows) {
+        if (!r.focus.hasFocus) continue;
+        final ctx = r.focus.context;
+        if (ctx == null) return;
+        unawaited(Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.5,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        ));
+        return;
+      }
+    });
   }
 
   void _onTyped() {
     // 탭 옆의 `3/5` 와 하단 버튼이 같이 바뀌어야 해서 다시 그린다.
     setState(() {});
+    // 글을 치는 동안에도 그 줄이 보이게 따라간다. (#207)
+    _revealFocused();
     _autoSave();
   }
 
@@ -264,6 +302,133 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
     );
   }
 
+  static const _dow = ['월', '화', '수', '목', '금', '토', '일'];
+
+  /// 머리 한 줄. 예) `11.26 (목) · 주말 부케 3건` (#207)
+  String get _headLabel {
+    final d = '${_date.month.toString().padLeft(2, '0')}.'
+        '${_date.day.toString().padLeft(2, '0')} '
+        '(${_dow[_date.weekday - 1]})';
+    final purpose = _purpose.text.trim();
+    return purpose.isEmpty ? '$d · 목적 입력' : '$d · $purpose';
+  }
+
+  /// 날짜·목적을 고치는 작은 창. (#207)
+  ///
+  /// 🔴 예전에는 날짜·목적이 **카드 한 장**을 차지해서, 정작 적고
+  ///    그리는 자리가 반밖에 안 남았다. 사입 날짜는 한 번 정하면 거의
+  ///    안 바꾸니 평소에는 한 줄로 접어 두고, 누를 때만 펼친다.
+  Future<void> _editHead() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: FnDs.card,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          FnDs.pagePad,
+          FnDs.gapM,
+          FnDs.pagePad,
+          FnDs.gapM + MediaQuery.viewInsetsOf(sheetCtx).bottom,
+        ),
+        child: StatefulBuilder(
+          builder: (_, setSheet) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('사입 날짜', style: FnDs.tsSub),
+              const SizedBox(height: 6),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () async {
+                  await _pickDate();
+                  setSheet(() {});
+                },
+                child: Container(
+                  height: FnDs.inputH,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: FnDs.inputPadH),
+                  decoration: BoxDecoration(
+                    color: FnDs.card,
+                    borderRadius: BorderRadius.circular(FnDs.inputRadius),
+                    border:
+                        Border.all(color: FnDs.line, width: FnDs.inputBorderW),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${_date.year}.'
+                          '${_date.month.toString().padLeft(2, '0')}.'
+                          '${_date.day.toString().padLeft(2, '0')} '
+                          '(${_dow[_date.weekday - 1]})',
+                          style: const TextStyle(
+                            fontFamily: FnDs.font,
+                            fontSize: FnDs.inputFont,
+                            color: FnDs.title,
+                          ),
+                        ),
+                      ),
+                      const Icon(Icons.calendar_today_outlined,
+                          size: 16, color: FnDs.sub),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: FnDs.gapS),
+              const Text('목적', style: FnDs.tsSub),
+              const SizedBox(height: 6),
+              Container(
+                height: FnDs.inputH,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: FnDs.inputPadH),
+                decoration: BoxDecoration(
+                  color: FnDs.card,
+                  borderRadius: BorderRadius.circular(FnDs.inputRadius),
+                  border:
+                      Border.all(color: FnDs.line, width: FnDs.inputBorderW),
+                ),
+                child: Center(
+                  child: TextField(
+                    controller: _purpose,
+                    maxLines: 1,
+                    cursorColor: FnDs.coral,
+                    style: const TextStyle(
+                      fontFamily: FnDs.font,
+                      fontSize: FnDs.inputFont,
+                      color: FnDs.title,
+                    ),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      border: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      contentPadding: EdgeInsets.zero,
+                      hintText: '예) 주말 부케 3건 대비',
+                      hintStyle: TextStyle(
+                        fontFamily: FnDs.font,
+                        fontSize: FnDs.inputFont,
+                        color: FnDs.inputHint,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: FnDs.gapM),
+              FnPrimaryButton(
+                label: '확인',
+                onTap: () => Navigator.of(sheetCtx).pop(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
   Future<void> _pickDate() async {
     final now = DateTime.now();
     final picked = await showDatePicker(
@@ -321,7 +486,7 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
 
   /// 엔터를 쳤다. 그 아래에 줄을 하나 더한다.
   void _addLineAfter(int i) {
-    final row = _MemoRow(onChanged: _onTyped);
+    final row = _newRow();
     setState(() => _rows.insert(i + 1, row));
     // 새 줄로 커서를 옮긴다. 안 옮기면 사장님이 한 번 더 눌러야 한다.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -402,6 +567,7 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
         MemoText.done(memoLines);
     final counter = total == 0 ? '' : '$done/$total';
     final ready = _hasContent;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
 
     return FnShell(
       navTitle: '사입 메모장',
@@ -418,17 +584,11 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                '사입 갈 때 챙길 것과 주문 메모를 적고, 부케 모양이나 꽃 배치를 '
-                '그려 기록해요.',
-                style: FnDs.tsSub,
-              ),
-              const SizedBox(height: FnDs.gapS),
-              // 🔴 예산 검토와 **같은 모양**의 날짜·목적 칸. (사장님 지시 #189)
-              _MemoHeadCard(
-                date: _date,
-                purpose: _purpose,
-                onPickDate: _pickDate,
+              // 🔴 #207 날짜·목적은 **한 줄**로 접어 둔다. 누르면 작은
+              //    창이 열린다. 적고 그릴 자리를 최대한 넓힌다.
+              _MemoHeadLine(
+                label: _headLabel,
+                onTap: () => unawaited(_editHead()),
               ),
               const SizedBox(height: FnDs.gapS),
               _MemoTabs(
@@ -447,21 +607,26 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
               Expanded(
                 child: _tab == 0 ? _memoCard() : _sketchCard(),
               ),
-              const SizedBox(height: FnDs.gapS),
-              FnPrimaryButton(
-                // 저장된 리스트를 고치는 중이면 그냥 '저장'.
-                label: _editing ? '저장' : '사입 리스트 저장',
-                busy: _saving,
-                // 🔴 적은 게 없으면 흐리게. 사장님 지시(#189).
-                onTap: ready ? () => unawaited(_saveButton()) : null,
-              ),
-              if (!ready) ...[
-                const SizedBox(height: FnDs.gapXs),
-                const Text(
-                  '한 줄 이상 적거나 그려 주세요',
-                  textAlign: TextAlign.center,
-                  style: FnDs.tsSub,
+              // 🔴 #207 키보드가 올라와 있으면 버튼을 감춘다. 버튼이
+              //    키보드 위로 따라 올라와서 **쓰고 있는 줄을 가렸다.**
+              //    키보드를 내리면 다시 나온다.
+              if (!keyboard) ...[
+                const SizedBox(height: FnDs.gapS),
+                FnPrimaryButton(
+                  // 저장된 리스트를 고치는 중이면 그냥 '저장'.
+                  label: _editing ? '저장' : '사입 리스트 저장',
+                  busy: _saving,
+                  // 🔴 적은 게 없으면 흐리게. 사장님 지시(#189).
+                  onTap: ready ? () => unawaited(_saveButton()) : null,
                 ),
+                if (!ready) ...[
+                  const SizedBox(height: FnDs.gapXs),
+                  const Text(
+                    '한 줄 이상 적거나 그려 주세요',
+                    textAlign: TextAlign.center,
+                    style: FnDs.tsSub,
+                  ),
+                ],
               ],
             ],
           ),
@@ -482,7 +647,11 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
           FnDs.gapS, FnDs.gapM, FnDs.gapS, FnDs.gapM),
       decoration: FnDs.cardDeco(),
       child: ListView.builder(
-        padding: EdgeInsets.zero,
+        controller: _memoScroll,
+        // 🔴 #207 키보드가 올라오면 그만큼 아래를 비워 둔다. 안 그러면
+        //    마지막 줄들이 키보드 뒤에 깔려 손이 닿지 않는다.
+        padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom > 0 ? 120 : 0),
         itemCount: head + _rows.length,
         itemBuilder: (_, i) {
           if (_showItems) {
@@ -612,76 +781,39 @@ class _SketchAction extends StatelessWidget {
   }
 }
 
-/// 날짜 + 목적. 예산 검토의 `_BudgetHeadCard` 와 **같은 모양**이다. (#189)
+/// 사입 날짜·목적을 접어 둔 **한 줄**. (#207)
 ///
-/// 🔴 복사해 둔 이유 — 예산 검토 쪽은 `insight_ds_screens.dart` 안의
-///    `private` 위젯이라 밖에서 못 쓴다. 그 파일을 건드리면 다른 화면까지
-///    흔들려서(사장님 지시: "다른 화면은 건드리지 마") 여기에 같은 값으로
-///    맞춰 두었다. 고칠 때는 두 곳을 같이 본다.
-class _MemoHeadCard extends StatelessWidget {
-  const _MemoHeadCard({
-    required this.date,
-    required this.purpose,
-    required this.onPickDate,
-  });
+/// 🔴 예전에는 카드 한 장이었다(`_MemoHeadCard`). 메모와 스케치가
+///    쓸 자리를 절반이나 먹어서, 시장에서 한 화면에 안 들어왔다.
+///    날짜는 한 번 정하면 거의 안 바꾸니 눌렀을 때만 펼친다.
+class _MemoHeadLine extends StatelessWidget {
+  const _MemoHeadLine({required this.label, required this.onTap});
 
-  final DateTime date;
-  final TextEditingController purpose;
-  final VoidCallback onPickDate;
-
-  static const _dow = ['월', '화', '수', '목', '금', '토', '일'];
-
-  String get _label =>
-      '${date.year}.${date.month.toString().padLeft(2, '0')}.'
-      '${date.day.toString().padLeft(2, '0')} '
-      '(${_dow[date.weekday - 1]})';
+  final String label;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(FnDs.cardPad),
-      decoration: FnDs.cardDeco(),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Row(
         children: [
-          const Text('사입 날짜', style: FnDs.tsSub),
-          const SizedBox(height: 6),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onPickDate,
-            child: Container(
-              height: FnDs.inputH,
-              padding: const EdgeInsets.symmetric(horizontal: FnDs.inputPadH),
-              decoration: BoxDecoration(
-                color: FnDs.card,
-                borderRadius: BorderRadius.circular(FnDs.inputRadius),
-                border: Border.all(color: FnDs.line, width: FnDs.inputBorderW),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _label,
-                      style: const TextStyle(
-                        fontFamily: FnDs.font,
-                        fontSize: FnDs.inputFont,
-                        color: FnDs.title,
-                      ),
-                    ),
-                  ),
-                  const Icon(Icons.calendar_today_outlined,
-                      size: 16, color: FnDs.sub),
-                ],
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: FnDs.font,
+                fontSize: FnDs.fontS,
+                fontWeight: FontWeight.w600,
+                color: FnDs.body,
               ),
             ),
           ),
-          const SizedBox(height: FnDs.gapS),
-          FnNamedField(
-            label: '목적',
-            controller: purpose,
-            hint: '예) 주말 부케 3건 대비',
-          ),
+          const SizedBox(width: 6),
+          const Icon(Icons.edit_outlined, size: 14, color: FnDs.sub),
         ],
       ),
     );
@@ -1187,6 +1319,11 @@ class _SketchPad extends StatelessWidget {
         color: const Color(0xFFF7F5F3),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
+          // 🔴 #207 세로 끌기를 **이 칸이 먼저 가져간다.** 안 그러면
+          //    그리는 동안 바깥 화면이 같이 스크롤돼 선이 끊긴다.
+          onVerticalDragStart: (d) => onStart(d.localPosition),
+          onVerticalDragUpdate: (d) => onMove(d.localPosition),
+          onVerticalDragEnd: (_) => onEnd(),
           onPanStart: (d) => onStart(d.localPosition),
           onPanUpdate: (d) => onMove(d.localPosition),
           onPanEnd: (_) => onEnd(),
