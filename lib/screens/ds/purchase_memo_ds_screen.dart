@@ -79,8 +79,22 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
   /// 저장하는 중. 두 번 눌러 두 건이 되는 걸 막는다.
   bool _saving = false;
 
+  /// 지금 붙어 있는 사입 리스트 id.
+  ///
+  /// 🔴 #206 한 번 저장하고 나면 그 리스트에 **계속 붙어 있는다.**
+  ///    안 그러면 같은 메모를 고쳐 저장할 때마다 새 리스트가 또 생긴다.
+  String? _boundId;
+
   /// 저장된 리스트를 고치는 중인가. (false = 새 메모장)
-  bool get _editing => widget.listId != null;
+  bool get _editing => _boundId != null;
+
+  /// 시장에서 쓰는 화면인가. (저장된 리스트의 '시장에서 열기')
+  ///
+  /// 🔴 #206 **여기서만** 품목이 읽기 전용이다. 시장에서는 체크해서
+  ///    줄을 긋기만 하면 된다. 평소 메모장(새로 적는 쪽)에서는 품목
+  ///    글자를 눌러 고치고 지울 수 있어야 한다 — 그 읽기 전용 설정이
+  ///    평소 메모장까지 걸려 있어서 아무것도 못 쓰던 것이다.
+  bool get _market => widget.listId != null;
 
   /// 메모 줄들. 글칸 하나와 체크 하나가 한 줄을 이룬다.
   final List<_MemoRow> _rows = [];
@@ -97,6 +111,7 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
   @override
   void initState() {
     super.initState();
+    _boundId = widget.listId;
     _list = _resolveList();
     _date = _list?.date ?? DateTime.now();
     _purpose.text = _list?.purpose ?? '';
@@ -233,6 +248,10 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
       return;
     }
 
+    // 🔴 #206 이제부터 이 메모는 방금 만든 리스트에 붙는다.
+    //    다시 저장해도 **같은 리스트를 고칠 뿐** 새로 만들지 않는다.
+    _boundId = list.id;
+
     // 🔴 새 메모장이었다. 임시 표시를 지워서, 다음에 열면 **빈 메모장**으로
     //    시작하게 한다. 안 지우면 방금 저장한 글이 또 떠서, 저장이 안 된
     //    줄 알고 한 번 더 누르게 된다.
@@ -269,6 +288,22 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
 
   /// 품목 목록을 보여 줄까. 품목이 없는 메모 리스트는 숨긴다.
   bool get _showItems => _items.isNotEmpty;
+
+  /// 품목 글자를 고쳤다. (평소 메모장에서만) (#206)
+  void _renameItem(int i, String name) {
+    final list = _list?.items;
+    if (list == null || i >= list.length) return;
+    list[i].name = name;
+    _autoSave();
+  }
+
+  /// 빈 품목에서 지우기를 눌렀다. 그 줄을 없앤다. (#206)
+  void _removeItem(int i) {
+    final list = _list?.items;
+    if (list == null || i >= list.length) return;
+    setState(() => list.removeAt(i));
+    _autoSave();
+  }
 
   /// 품목을 샀다고 체크했다.
   ///
@@ -344,6 +379,13 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
   void _clearSketch() {
     if (_strokes.isEmpty) return;
     setState(_strokes.clear);
+    _autoSave();
+  }
+
+  /// 마지막으로 그은 선 하나만 지운다. (#206)
+  void _undoStroke() {
+    if (_strokes.isEmpty) return;
+    setState(_strokes.removeLast);
     _autoSave();
   }
 
@@ -448,8 +490,13 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
             if (i <= items.length) {
               final at = i - 1;
               return _ItemCheckRow(
+                key: ValueKey(items[at]),
                 item: items[at],
+                // 시장에서 열었을 때만 읽기 전용이다. (#206)
+                editable: !_market,
                 onToggle: () => _toggleItem(at),
+                onRename: (v) => _renameItem(at, v),
+                onRemove: () => _removeItem(at),
               );
             }
           }
@@ -477,21 +524,29 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text('스케치', style: FnDs.tsSection),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  _clearSketch();
-                  showFnToast(context, '스케치를 지웠어요.');
-                },
-                child: const Text(
-                  '지우기',
-                  style: TextStyle(
-                    fontFamily: FnDs.font,
-                    fontSize: FnDs.fontS,
-                    fontWeight: FontWeight.w700,
-                    color: FnDs.title,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 마지막 선 하나만 지운다. (#206)
+                  _SketchAction(
+                    label: '↶ 되돌리기',
+                    onTap: () {
+                      if (_strokes.isEmpty) {
+                        showFnToast(context, '되돌릴 선이 없어요.');
+                        return;
+                      }
+                      _undoStroke();
+                    },
                   ),
-                ),
+                  const SizedBox(width: FnDs.gapM),
+                  _SketchAction(
+                    label: '지우기',
+                    onTap: () {
+                      _clearSketch();
+                      showFnToast(context, '스케치를 지웠어요.');
+                    },
+                  ),
+                ],
               ),
             ],
           ),
@@ -526,12 +581,32 @@ class _PurchaseMemoDsScreenState extends State<PurchaseMemoDsScreen> {
               onEnd: _strokeEnd,
             ),
           ),
-          const SizedBox(height: FnDs.gapXs),
-          const Text(
-            '꽃 배치나 부케 모양을 손으로 그려 기록해두세요.',
-            style: FnDs.tsSub,
-          ),
         ],
+      ),
+    );
+  }
+}
+
+/// 스케치 머리의 글자 버튼 (되돌리기 · 지우기). (#206)
+class _SketchAction extends StatelessWidget {
+  const _SketchAction({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Text(
+        label,
+        style: const TextStyle(
+          fontFamily: FnDs.font,
+          fontSize: FnDs.fontS,
+          fontWeight: FontWeight.w700,
+          color: FnDs.title,
+        ),
       ),
     );
   }
@@ -646,6 +721,15 @@ class _MemoRow {
 
   final TextEditingController ctrl;
   final FocusNode focus = FocusNode();
+
+  /// 🔴 #206 키 입력을 엿듣는 전용 노드. **줄이 하나만 들고 있다.**
+  ///
+  ///    전에는 `_MemoField.build` 안에서 매번 새로 만들었다. 글자를 한 자
+  ///    칠 때마다 `setState` 가 돌고, 새 노드가 끼어들면서 안쪽 글칸이
+  ///    포커스 트리에서 떨어져 나갔다 — 그래서 한 글자도 못 쓰고 지울
+  ///    수도 없었다.
+  final FocusNode keys =
+      FocusNode(skipTraversal: true, canRequestFocus: false);
   final VoidCallback onChanged;
   bool checked;
 
@@ -656,6 +740,7 @@ class _MemoRow {
       ..removeListener(onChanged)
       ..dispose();
     focus.dispose();
+    keys.dispose();
   }
 }
 
@@ -674,68 +759,155 @@ class _ItemsHead extends StatelessWidget {
 
 /// 예산 검토에서 적은 품목 한 줄 — 체크칸 + 이름 + 수량·단위. (#190)
 ///
-/// 🔴 글칸이 아니라 **읽기 전용**이다. 품목은 예산 검토에서 고친다.
-///    여기서 고치면 같은 품목이 두 곳에서 달라져 어느 쪽이 맞는지 모른다.
-class _ItemCheckRow extends StatelessWidget {
-  const _ItemCheckRow({required this.item, required this.onToggle});
+/// 🔴 #206 [editable] 로 갈린다.
+///
+///    | 들어온 곳 | editable | 할 수 있는 일 |
+///    |---|---|---|
+///    | 평소 메모장 | true  | 글자 고치기·지우기 + 체크 |
+///    | 시장에서 열기 | false | **체크해서 줄 긋기만** |
+///
+///    전에는 늘 읽기 전용이라, 평소 메모장에서도 품목 글자를 한 자도
+///    못 고쳤다. 시장에서는 손이 바빠 글을 고칠 일이 없으니 지금처럼
+///    둔다.
+class _ItemCheckRow extends StatefulWidget {
+  const _ItemCheckRow({
+    super.key,
+    required this.item,
+    required this.editable,
+    required this.onToggle,
+    required this.onRename,
+    required this.onRemove,
+  });
 
   final PurchaseItem item;
+  final bool editable;
   final VoidCallback onToggle;
+  final ValueChanged<String> onRename;
+  final VoidCallback onRemove;
+
+  @override
+  State<_ItemCheckRow> createState() => _ItemCheckRowState();
+}
+
+class _ItemCheckRowState extends State<_ItemCheckRow> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: widget.item.name);
+  late final FocusNode _keys =
+      FocusNode(skipTraversal: true, canRequestFocus: false);
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl.addListener(() => widget.onRename(_ctrl.text));
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _keys.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final item = widget.item;
+    final onToggle = widget.onToggle;
     final done = item.checked;
     final unit = item.unit.trim().isEmpty ? '단' : item.unit.trim();
     final qty = item.qty <= 0 ? '' : '${CostCalc.comma(item.qty)}$unit';
 
-    return Semantics(
+    // 체크칸 — 자유 메모 줄과 **같은 모양**이다. (#185 과 맞춤)
+    final box = Semantics(
       button: true,
       checked: done,
       label: done ? '구매 완료' : '구매 전',
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onToggle,
+        child: SizedBox(
+          width: 36,
+          height: 36,
+          child: Center(
+            child: Container(
+              width: 20,
+              height: 20,
+              decoration: BoxDecoration(
+                color: done ? FnDs.coral : Colors.transparent,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: done ? FnDs.coral : FnDs.line,
+                  width: 1.5,
+                ),
+              ),
+              child: done
+                  ? const Icon(Icons.check_rounded,
+                      size: 14, color: FnDs.onCoral)
+                  : null,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final nameStyle = TextStyle(
+      fontFamily: FnDs.font,
+      fontSize: FnDs.fontM,
+      color: done ? FnDs.sub : FnDs.title,
+      decoration: done ? TextDecoration.lineThrough : null,
+      decorationColor: FnDs.sub,
+    );
+
+    // 평소 메모장: 글칸. 시장에서 열기: 읽기 전용 글자.
+    final Widget name = widget.editable
+        ? KeyboardListener(
+            focusNode: _keys,
+            onKeyEvent: (e) {
+              // 빈 품목에서 지우기 → 그 줄을 없앤다. (#206)
+              if (e is KeyDownEvent &&
+                  e.logicalKey == LogicalKeyboardKey.backspace &&
+                  _ctrl.text.isEmpty) {
+                widget.onRemove();
+              }
+            },
+            child: TextField(
+              controller: _ctrl,
+              maxLines: 1,
+              style: nameStyle,
+              cursorColor: FnDs.coral,
+              decoration: const InputDecoration(
+                isDense: true,
+                border: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                contentPadding: EdgeInsets.zero,
+                hintText: '품목 이름',
+                hintStyle: TextStyle(
+                  fontFamily: FnDs.font,
+                  fontSize: FnDs.fontM,
+                  color: FnDs.inputHint,
+                ),
+              ),
+            ),
+          )
+        : Text(
+            item.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: nameStyle,
+          );
+
+    return Semantics(
+      child: GestureDetector(
+        behavior: HitTestBehavior.deferToChild,
+        // 시장에서는 줄 아무 데나 눌러도 체크된다(손이 바쁘다).
+        // 평소 메모장에서는 체크칸만 눌러야 글을 고칠 수 있다.
+        onTap: widget.editable ? null : onToggle,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 1),
           child: Row(
             children: [
-              // 체크칸 — 자유 메모 줄과 **같은 모양**이다. (#185 과 맞춤)
-              SizedBox(
-                width: 36,
-                height: 36,
-                child: Center(
-                  child: Container(
-                    width: 20,
-                    height: 20,
-                    decoration: BoxDecoration(
-                      color: done ? FnDs.coral : Colors.transparent,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: done ? FnDs.coral : FnDs.line,
-                        width: 1.5,
-                      ),
-                    ),
-                    child: done
-                        ? const Icon(Icons.check_rounded,
-                            size: 14, color: FnDs.onCoral)
-                        : null,
-                  ),
-                ),
-              ),
-              Expanded(
-                child: Text(
-                  item.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: FnDs.font,
-                    fontSize: FnDs.fontM,
-                    color: done ? FnDs.sub : FnDs.title,
-                    decoration: done ? TextDecoration.lineThrough : null,
-                    decorationColor: FnDs.sub,
-                  ),
-                ),
-              ),
+              box,
+              Expanded(child: name),
               if (qty.isNotEmpty) ...[
                 const SizedBox(width: FnDs.gapXs),
                 Text(
@@ -852,7 +1024,7 @@ class _MemoField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return KeyboardListener(
-      focusNode: FocusNode(skipTraversal: true, canRequestFocus: false),
+      focusNode: row.keys,
       onKeyEvent: (e) {
         // 빈 줄에서 지우기 → 줄 삭제. (사장님 지시 #185)
         if (e is KeyDownEvent &&
