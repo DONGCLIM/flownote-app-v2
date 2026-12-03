@@ -9,9 +9,7 @@ import '../../design/fn_shell.dart';
 import '../../design/fn_tab_intent.dart';
 import '../../design/fn_sheet.dart';
 import '../../design/fn_card.dart';
-import '../../design/fn_badge_ds.dart';
 import '../../design/fn_charts_ds.dart';
-import '../../design/fn_avatar.dart';
 import '../../providers/receipt_provider.dart';
 import '../../models/purchase_list_model.dart';
 import '../../models/receipt_model.dart';
@@ -20,7 +18,6 @@ import '../../services/monthly_insight.dart';
 import '../../services/purchase_list_service.dart';
 import '../../widgets/fn_purchase_parts.dart';
 import '../../widgets/fn_signup_sheet.dart';
-import '../../services/subscription_service.dart';
 import '../../services/guest_service.dart';
 import '../../theme/fn_ds.dart';
 import '../../widgets/fn_inquiry_parts.dart';
@@ -512,6 +509,148 @@ class _DonutDsScreenState extends State<DonutDsScreen> {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
+// 구매한 꽃값 추이 — 셈하는 곳 (#209)
+// ═══════════════════════════════════════════════════════════════════════
+//
+// 🔴 화면 세 곳(추이 화면·허브 카드·홈 카드)이 **이 함수 하나**를 쓴다.
+//    각자 세면 홈에 뜬 단가와 추이 화면의 단가가 어긋난다.
+//
+// 🔴 경매 시세가 아니다. **사장님이 실제로 치른 값**이다. 영수증은
+//    읽기만 한다.
+
+/// 품목 이름을 묶는 열쇠. (#209)
+///
+/// 🔴 영수증에 적힌 **이름 그대로** 쓰되, 견줄 때 띄어쓰기와 괄호만
+///    무시한다. `장미(레드)` = `장미 레드` = `장미레드`.
+///    품종·색이 다르면(`장미(화이트)`) 다른 품목이다 — 값이 다르니까.
+String fnPriceKey(String name) =>
+    name.replaceAll(RegExp(r'[\s()（）\[\]]'), '').toLowerCase();
+
+/// 한 번의 구매. (#209)
+@immutable
+class FnBuy {
+  const FnBuy({
+    required this.date,
+    required this.price,
+    required this.unit,
+    required this.vendor,
+  });
+
+  final DateTime date;
+  final double price;
+  final String unit;
+  final String vendor;
+
+  /// `07.24`
+  String get dayLabel => '${date.month.toString().padLeft(2, '0')}.'
+      '${date.day.toString().padLeft(2, '0')}';
+}
+
+/// 품목 하나의 구매 흐름. (#209)
+@immutable
+class FnItemTrend {
+  const FnItemTrend({required this.name, required this.buys});
+
+  /// 화면에 보일 이름. 가장 최근 영수증에 적힌 표기를 쓴다.
+  final String name;
+
+  /// 산 기록. **날짜 오름차순**이다.
+  final List<FnBuy> buys;
+
+  FnBuy get last => buys.last;
+  double get price => last.price;
+  String get unit => last.unit.trim().isEmpty ? '단' : last.unit.trim();
+
+  /// 한 번만 샀다. 견줄 지난번이 없다.
+  bool get isFirst => buys.length < 2;
+
+  /// 지난번 단가. 한 번만 샀으면 0.
+  double get before => isFirst ? 0 : buys[buys.length - 2].price;
+
+  double get diff => isFirst ? 0 : price - before;
+
+  /// `▲ 500원 (+6.7%)` / `▼ …` / 한 번만 샀으면 `첫 기록`.
+  String get deltaLabel {
+    if (isFirst) return '첫 기록';
+    if (diff == 0) return '지난번과 같아요';
+    final arrow = diff > 0 ? '▲' : '▼';
+    // fnDelta 를 그대로 쓴다(#200). 부호 글자만 화살표로 바꾼다.
+    final body = fnDelta(diff, before).replaceFirst(RegExp(r'^[+−]'), '');
+    return '$arrow $body';
+  }
+
+  /// 그래프에 그릴 최근 10번.
+  List<FnBuy> get recent10 =>
+      buys.length <= 10 ? buys : buys.sublist(buys.length - 10);
+
+  /// 거래처마다 가장 최근 구매. 싼 곳이 앞.
+  List<FnBuy> get byVendor {
+    final map = <String, FnBuy>{};
+    for (final b in buys) {
+      if (b.vendor.trim().isEmpty) continue;
+      final old = map[b.vendor];
+      if (old == null || b.date.isAfter(old.date)) map[b.vendor] = b;
+    }
+    final out = map.values.toList()..sort((a, b) => a.price.compareTo(b.price));
+    return out;
+  }
+}
+
+/// 영수증에서 품목별 구매 흐름을 뽑는다. **여기 한 곳에서만 센다.** (#209)
+///
+/// 돌려주는 순서 = **최근 3개월에 가장 자주 산 품목** 순. 그 기간에 산 것이
+/// 없으면 전체 기록으로 샌다(오래 쉬었다 오신 분께 빈 화면을 보이지 않는다).
+List<FnItemTrend> fnItemTrends(List<ReceiptModel> rs, {DateTime? now}) {
+  final today = now ?? DateTime.now();
+  final since = DateTime(today.year, today.month - 3, today.day);
+
+  final buys = <String, List<FnBuy>>{};
+  final label = <String, String>{};
+  final labelAt = <String, DateTime>{};
+
+  for (final r in rs) {
+    for (final it in r.items) {
+      final name = it.name.trim();
+      if (name.isEmpty || it.unitPrice <= 0) continue;
+      final key = fnPriceKey(name);
+      if (key.isEmpty) continue;
+      buys.putIfAbsent(key, () => <FnBuy>[]).add(FnBuy(
+            date: r.date,
+            price: it.unitPrice,
+            unit: it.unit,
+            vendor: r.storeName.trim(),
+          ));
+      // 이름 표기는 **가장 최근 영수증** 것을 쓴다.
+      final at = labelAt[key];
+      if (at == null || r.date.isAfter(at)) {
+        label[key] = name;
+        labelAt[key] = r.date;
+      }
+    }
+  }
+
+  final out = <FnItemTrend>[];
+  for (final e in buys.entries) {
+    final list = e.value..sort((a, b) => a.date.compareTo(b.date));
+    out.add(FnItemTrend(name: label[e.key] ?? e.key, buys: list));
+  }
+
+  int recentCount(FnItemTrend t) =>
+      t.buys.where((b) => !b.date.isBefore(since)).length;
+
+  final hasRecent = out.any((t) => recentCount(t) > 0);
+  out.sort((a, b) {
+    final ca = hasRecent ? recentCount(a) : a.buys.length;
+    final cb = hasRecent ? recentCount(b) : b.buys.length;
+    if (ca != cb) return cb.compareTo(ca);
+    // 같은 횟수면 최근에 산 것이 앞.
+    return b.last.date.compareTo(a.last.date);
+  });
+  if (hasRecent) out.removeWhere((t) => recentCount(t) == 0);
+  return out;
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 // price — 시세 트래커
 // ═══════════════════════════════════════════════════════════════════════
 /// ```js
@@ -531,173 +670,392 @@ class PriceDsScreen extends StatefulWidget {
 }
 
 class _PriceDsScreenState extends State<PriceDsScreen> {
-  /// 선택된 품목명. null이면 첫 품목(무료 공개 품목)을 쓴다.
-  ///
-  /// 실데이터에서는 품목명이 무엇일지 알 수 없으므로 `'장미(레드)'` 처럼
-  /// 하드코딩하면 `priceData[_item]!` 이 null 역참조로 크래시한다.
+  /// 고른 품목 이름. null 이면 가장 자주 산 품목.
   String? _item;
-
-  bool get _isPro => SubscriptionService.instance.isPro;
 
   @override
   Widget build(BuildContext context) {
-    // 실데이터가 있으면 실제 품목 시세, 없으면 시안 수치.
-    final priceData =
-        FnDemo.resolve(context.watch<ReceiptProvider>()).priceData;
-    final keys = priceData.keys.toList();
+    final rs = context.watch<ReceiptProvider>().allReceipts;
+    final all = fnItemTrends(rs);
 
-    // 품목이 하나도 없으면(이론상 불가하지만 방어) 빈 안내
-    if (keys.isEmpty) {
+    if (all.isEmpty) {
       return FnShell(
-        navTitle: '시세 트래커',
+        navTitle: '구매한 꽃값 추이',
+        bg: FnDs.bg,
         onBack: () => Navigator.of(context).pop(),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 40),
-          child: Text(
-            '아직 시세를 계산할 품목이 없어요.\n영수증을 스캔하면 품목별 단가 추이를 보여드려요.',
-            textAlign: TextAlign.center,
-            style: _t14.copyWith(
-                color: FnColors.labelAssistive, height: 1.6),
+        child: ColoredBox(
+          color: FnDs.bg,
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(FnDs.pagePad),
+              child: Text(
+                '영수증을 찍으면 구매한 꽃값 흐름이 보여요',
+                textAlign: TextAlign.center,
+                style: FnDs.tsSub,
+              ),
+            ),
           ),
         ),
       );
     }
 
-    // 선택 품목이 사라졌거나 아직 없으면 첫 품목으로
-    final item = (_item != null && priceData.containsKey(_item))
-        ? _item!
-        : keys.first;
-    final d = priceData[item]!;
-
-    // 시안에서 '장미(레드)'만 상세(라인차트 + 거래처 비교)를 보여줬다.
-    // 실데이터에서는 **무료 공개 품목(첫 번째)** 이 그 역할을 한다.
-    final isRose = item == keys.first;
+    // 알약은 가장 자주 산 네 가지. 고른 것이 그 안에 없으면 끼워 넣는다.
+    final chips = all.take(4).toList();
+    final picked = all.firstWhere(
+      (t) => t.name == _item,
+      orElse: () => chips.first,
+    );
+    if (!chips.any((t) => t.name == picked.name)) chips.insert(0, picked);
 
     return FnShell(
-      navTitle: '시세 트래커',
+      navTitle: '구매한 꽃값 추이',
+      bg: FnDs.bg,
       onBack: () => Navigator.of(context).pop(),
-      child: FnColumn(
-        gap: 14,
-        children: [
-          // chipRow — flexWrap
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: keys.map((k) {
-              final locked = priceData[k]!.locked && !_isPro;
-              return FnChip(
-                label: k + (locked ? ' 🔒' : ''),
-                selected: item == k,
-                onTap: () {
-                  if (locked) {
-                    _showPro(context);
-                    return;
-                  }
-                  setState(() => _item = k);
-                },
-              );
-            }).toList(),
-          ),
-          FnCard(
-            bordered: true,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Text(
-                      '${FnDemo.won(d.unit)} /단',
-                      style: const TextStyle(
-                        fontFamily: 'Pretendard',
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: FnColors.labelNormal,
-                      ),
+      child: ColoredBox(
+        color: FnDs.bg,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(
+              FnDs.pagePad, 14, FnDs.pagePad, FnDs.gapXl),
+          children: [
+            // ① 품목 알약
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final t in chips) ...[
+                    FnPill(
+                      label: t.name,
+                      selected: t.name == picked.name,
+                      onTap: () => setState(() => _item = t.name),
                     ),
-                    FnBadge(
-                      '${d.chg >= 0 ? '+' : ''}${d.chg}% 전월대비',
-                      color: d.chg >= 0
-                          ? FnBadgeColor.cautionary
-                          : FnBadgeColor.positive,
-                      size: FnBadgeSize.small,
-                    ),
+                    const SizedBox(width: FnDs.gapXs),
                   ],
-                ),
-                const SizedBox(height: 10),
-                Center(
-                  child: (isRose && d.dates.isNotEmpty)
-                      ? FnLineChart(
-                          data: d.dates
-                              .map((e) =>
-                                  FnChartDatum(label: e.label, value: e.value))
-                              .toList(),
-                          width: 300,
-                          height: 100,
-                        )
-                      : d.months.isEmpty
-                          ? const SizedBox(height: 100)
-                          : FnBarChart(
-                              data: List.generate(
-                                d.months.length,
-                                (i) => FnChartDatum(
-                                    label: '${i + 2}월', value: d.months[i]),
-                              ),
-                              width: 300,
-                              height: 100,
-                              barColor:
-                                  FnColors.statusCautionary, // orange-50
-                            ),
-                ),
-                if (isRose && d.vendorPrices.length >= 2) ...[
-                  const SizedBox(height: 12),
-                  const FnDsDivider(),
-                  const SizedBox(height: 12),
-                  Text(
-                    '거래처별 단가 비교',
-                    style: _t13.copyWith(
-                        fontSize: 12.5, color: FnColors.labelAlternative),
-                  ),
-                  const SizedBox(height: 8),
-                  ...d.vendorPrices.map(
-                    (vp) => Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(vp.vendor, style: _t14),
-                          Text(FnDemo.won(vp.price),
-                              style:
-                                  _t14.copyWith(fontWeight: FontWeight.w700)),
-                        ],
-                      ),
-                    ),
-                  ),
                 ],
-              ],
+              ),
+            ),
+            const SizedBox(height: FnDs.gapS),
+            // ② 최근 단가 큰 카드
+            _PriceHeadCard(trend: picked),
+            const SizedBox(height: FnDs.gapS),
+            // ③ 단가 추이 그래프
+            _PriceChartCard(trend: picked),
+            const SizedBox(height: FnDs.gapS),
+            // ④ 거래처별 단가
+            _PriceVendorCard(trend: picked),
+            const SizedBox(height: FnDs.gapS),
+            const Text(
+              '내 영수증에 기록된 구매 가격 기준이에요. 경매 시세와 다를 수 있어요.',
+              style: FnDs.tsSub,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// ② 최근 단가 + 지난번 대비. (#209)
+class _PriceHeadCard extends StatelessWidget {
+  const _PriceHeadCard({required this.trend});
+
+  final FnItemTrend trend;
+
+  @override
+  Widget build(BuildContext context) {
+    final up = trend.diff > 0;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(FnDs.cardPad),
+      decoration: FnDs.cardDeco(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                CostCalc.won(trend.price),
+                style: const TextStyle(
+                  fontFamily: FnDs.font,
+                  fontSize: FnDs.font2xl,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                  color: FnDs.title,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text('/${trend.unit}', style: FnDs.tsSub),
+            ],
+          ),
+          const SizedBox(height: FnDs.gapXs),
+          Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: trend.isFirst ? FnDs.bg : FnDs.coralFaint,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              trend.isFirst
+                  ? '첫 기록'
+                  : '지난번보다 ${trend.deltaLabel}',
+              style: TextStyle(
+                fontFamily: FnDs.font,
+                fontSize: FnDs.fontXs,
+                fontWeight: FontWeight.w700,
+                color: trend.isFirst
+                    ? FnDs.sub
+                    : (up ? FnDs.coral : FnDs.body),
+              ),
             ),
           ),
+          const SizedBox(height: FnDs.gapXs),
           Text(
-            (isRose && d.vendorPrices.length >= 2)
-                ? '동일 품목의 거래처별 단가 차이를 사입 시 참고해보세요.'
-                : '단가가 전월 대비 ±10% 이상 변동하면 알림을 보내드려요.',
-            style: _t14.copyWith(color: FnColors.labelAlternative, height: 1.5),
+            '${trend.name} · ${trend.buys.length}번 구매 · '
+            '최근 ${trend.last.dayLabel}',
+            style: FnDs.tsSub,
           ),
         ],
       ),
     );
   }
+}
 
-  void _showPro(BuildContext context) {
-    showDialog<void>(
-      context: context,
-      builder: (_) => const _Pro(
-        title: '🔒 다른 품목 시세는 Pro 전용이에요',
-        // 실데이터의 품목명은 매장마다 다르므로 특정 꽃 이름을 넣지 않는다.
-        desc: '매입한 전체 품목의 단가 추이와 거래처별 비교는 Pro 구독시 확인할 수 있어요',
+/// ③ 최근 열 번의 단가를 점으로 잇는다. (#209)
+class _PriceChartCard extends StatelessWidget {
+  const _PriceChartCard({required this.trend});
+
+  final FnItemTrend trend;
+
+  @override
+  Widget build(BuildContext context) {
+    final buys = trend.recent10;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(FnDs.cardPad),
+      decoration: FnDs.cardDeco(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('단가 추이', style: FnDs.tsSection),
+          const SizedBox(height: FnDs.gapM),
+          SizedBox(
+            height: 120,
+            child: CustomPaint(
+              painter: _PriceLinePainter(buys),
+              size: Size.infinite,
+            ),
+          ),
+          const SizedBox(height: FnDs.gapXs),
+          Row(
+            children: [
+              for (final b in buys)
+                Expanded(
+                  child: Text(
+                    b.dayLabel,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.clip,
+                    style: const TextStyle(
+                      fontFamily: FnDs.font,
+                      fontSize: 9.5,
+                      color: FnDs.sub,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 꺾은선 + 가장 싼 점·비싼 점에 금액. (#209)
+class _PriceLinePainter extends CustomPainter {
+  const _PriceLinePainter(this.buys);
+
+  final List<FnBuy> buys;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (buys.isEmpty) return;
+    var lo = buys.first.price, hi = buys.first.price;
+    for (final b in buys) {
+      if (b.price < lo) lo = b.price;
+      if (b.price > hi) hi = b.price;
+    }
+    // 전부 같은 값이면 가운데 한 줄로 그린다.
+    final span = hi - lo;
+    const pad = 22.0;
+
+    Offset at(int i) {
+      final dx = buys.length == 1
+          ? size.width / 2
+          : size.width * i / (buys.length - 1);
+      final t = span <= 0 ? 0.5 : (buys[i].price - lo) / span;
+      final dy = size.height - pad - (size.height - pad * 2) * t;
+      return Offset(dx, dy);
+    }
+
+    final line = Paint()
+      ..color = FnDs.coral
+      ..strokeWidth = 2.4
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final path = Path()..moveTo(at(0).dx, at(0).dy);
+    for (var i = 1; i < buys.length; i++) {
+      path.lineTo(at(i).dx, at(i).dy);
+    }
+    canvas.drawPath(path, line);
+
+    final dot = Paint()..color = FnDs.coral;
+    for (var i = 0; i < buys.length; i++) {
+      canvas.drawCircle(at(i), 2.8, dot);
+    }
+
+    // 가장 싼 점·비싼 점에만 금액을 적는다. 전부 적으면 겹쳐서 못 읽는다.
+    if (span <= 0) return;
+    var loAt = 0, hiAt = 0;
+    for (var i = 0; i < buys.length; i++) {
+      if (buys[i].price < buys[loAt].price) loAt = i;
+      if (buys[i].price > buys[hiAt].price) hiAt = i;
+    }
+    void tag(int i, bool above) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: CostCalc.comma(buys[i].price),
+          style: const TextStyle(
+            fontFamily: FnDs.font,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+            color: FnDs.body,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final o = at(i);
+      var dx = o.dx - tp.width / 2;
+      if (dx < 0) dx = 0;
+      if (dx + tp.width > size.width) dx = size.width - tp.width;
+      tp.paint(canvas, Offset(dx, above ? o.dy - 16 : o.dy + 6));
+    }
+
+    tag(hiAt, true);
+    tag(loAt, false);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PriceLinePainter old) => old.buys != buys;
+}
+
+/// ④ 거래처별 단가. (#209)
+///
+/// 🔴 '최저가' 는 **최근 4주 안에 산 곳끼리만** 견준다. 반년 전 값이
+///    오늘 가장 싼 곳처럼 보이면 그걸 믿고 갔다가 헛걸음하신다.
+///    오래된 곳은 흐리게 두고 견주지 않는다.
+class _PriceVendorCard extends StatelessWidget {
+  const _PriceVendorCard({required this.trend});
+
+  final FnItemTrend trend;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = trend.byVendor;
+    if (rows.isEmpty) return const SizedBox.shrink();
+
+    final fresh = DateTime.now().subtract(const Duration(days: 28));
+    double? best;
+    for (final b in rows) {
+      if (b.date.isBefore(fresh)) continue;
+      if (best == null || b.price < best) best = b.price;
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(FnDs.cardPad),
+      decoration: FnDs.cardDeco(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('거래처별 단가', style: FnDs.tsSection),
+          const SizedBox(height: FnDs.gapS),
+          for (final b in rows) ...[
+            Builder(builder: (_) {
+              final old = b.date.isBefore(fresh);
+              final isBest = !old && best != null && b.price == best;
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        b.vendor,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: FnDs.font,
+                          fontSize: FnDs.fontM,
+                          fontWeight: FontWeight.w600,
+                          color: old ? FnDs.sub : FnDs.title,
+                        ),
+                      ),
+                    ),
+                    if (isBest) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: FnDs.coralFaint,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          '최저가',
+                          style: TextStyle(
+                            fontFamily: FnDs.font,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: FnDs.coral,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: FnDs.gapXs),
+                    ],
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          CostCalc.won(b.price),
+                          style: TextStyle(
+                            fontFamily: FnDs.font,
+                            fontSize: FnDs.fontM,
+                            fontWeight: FontWeight.w700,
+                            color: old ? FnDs.sub : FnDs.title,
+                          ),
+                        ),
+                        Text('${b.dayLabel} 구매',
+                            style: const TextStyle(
+                              fontFamily: FnDs.font,
+                              fontSize: 11,
+                              color: FnDs.sub,
+                            )),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+          if (rows.any((b) => b.date.isBefore(fresh))) ...[
+            const SizedBox(height: FnDs.gapXs),
+            const Text(
+              '흐린 곳은 4주보다 오래된 기록이라 최저가 비교에서 뺐어요.',
+              style: FnDs.tsSub,
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1277,6 +1635,14 @@ class GuideDsScreen extends StatelessWidget {
 
   Widget _body(BuildContext context, _GuideData d) {
     final menu = <_GuideRow>[
+      // 🔴 #209 '이번 주 사입 준비' 바로 아래. 다른 카드와 같은 모양이다.
+      _GuideRow(
+        icon: Icons.timeline_rounded,
+        question: '지난번보다 비싸게 샀을까?',
+        desc: '품목별로 내가 산 꽃값 흐름을 봐요',
+        value: d.price,
+        page: 'price',
+      ),
       _GuideRow(
         icon: Icons.show_chart_rounded,
         question: '작년 이맘때보다 많이 샀을까?',
@@ -1357,6 +1723,7 @@ class GuideDsScreen extends StatelessWidget {
   ///    "들어가 내용은 볼 수 있게, 안에 있는 기능 버튼을 누르면 가입 시트".
   ///    목록과 설명을 보셔야 이 앱이 무엇을 해 주는지 알 수 있다.
   static String? _guestLockLine(String page) => switch (page) {
+        'price' => '품목마다 내가 산 꽃값이 오르내린 흐름을 보여 드려요',
         'season' => '작년 이맘때와 올해 매입을 나란히 비교해 드려요',
         'cost' => '매입가에 마진을 얹은 판매가를 바로 계산해 드려요',
         'budget' => '정한 예산 안에서 뭘 얼마나 살지 같이 맞춰 드려요',
@@ -1379,6 +1746,8 @@ class GuideDsScreen extends StatelessWidget {
     }
 
     final screen = switch (page) {
+      // 🔴 #209 구매한 꽃값 추이.
+      'price' => const PriceDsScreen(),
       'season' => const GuideSeasonDsScreen(),
       'cost' => const GuideCostDsScreen(),
       'budget' => const GuideBudgetDsScreen(),
@@ -1409,13 +1778,15 @@ class _GuideData {
     required this.cap,
     required this.season,
     required this.memo,
+    required this.price,
   });
 
   const _GuideData.empty()
       : next = null,
         cap = GuideDsScreen.defaultBudgetCap,
         season = null,
-        memo = null;
+        memo = null,
+        price = null;
 
   /// 오늘 이후 가장 가까운, 아직 안 끝난 사입 리스트.
   final PurchaseList? next;
@@ -1428,6 +1799,9 @@ class _GuideData {
 
   /// 메모장 한 줄. 없으면 null.
   final String? memo;
+
+  /// 꽃값 추이 한 줄. 산 기록이 없으면 null. (#209)
+  final String? price;
 
   bool get hasNext => next != null;
   double get planned => next?.plannedTotal ?? 0;
@@ -1506,7 +1880,21 @@ class _GuideData {
       memo = head.isNotEmpty ? head : '스케치 ${last.strokes.length}장';
     }
 
-    return _GuideData(next: next, cap: cap, season: season, memo: memo);
+    // 🔴 #209 꽃값 추이도 **같은 함수**(fnItemTrends)로 센다.
+    //    화면과 홈과 여기가 서로 다른 숫자를 말하면 안 된다.
+    final trends = fnItemTrends(rs);
+    final price = trends.isEmpty
+        ? null
+        : '${trends.first.name} ${CostCalc.won(trends.first.price)}'
+            '/${trends.first.unit} · ${trends.first.deltaLabel}';
+
+    return _GuideData(
+      next: next,
+      cap: cap,
+      season: season,
+      memo: memo,
+      price: price,
+    );
   }
 }
 
@@ -4048,6 +4436,9 @@ class _BudgetCapCard extends StatelessWidget {
 // ═══════════════════════════════════════════════════════════════════════
 // 공통 소품
 // ═══════════════════════════════════════════════════════════════════════
+/// 🔴 #209 에서 시세 트래커를 '구매한 꽃값 추이' 로 바꾸면서 부르는
+///    곳이 없어졌다. Pro 안내 모양을 다시 쓸 자리가 있어 남겨 둔다.
+// ignore: unused_element
 class _Pro extends StatelessWidget {
   const _Pro({required this.title, required this.desc});
   final String title;

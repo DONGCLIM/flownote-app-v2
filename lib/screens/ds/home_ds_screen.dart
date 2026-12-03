@@ -15,6 +15,7 @@ import '../../services/subscription_service.dart';
 import '../../services/guest_service.dart';
 import '../../widgets/fn_signup_sheet.dart';
 import 'fn_data.dart';
+import '../../services/cost_calc.dart';
 import '../../services/monthly_insight.dart';
 import '../../services/home_tips.dart';
 import 'insight_ds_screens.dart';
@@ -32,6 +33,7 @@ import 'saved_lists_ds_screen.dart';
 /// | 이번 달 총 지출(코랄) | TrendDsScreen       | _totalCard          |
 /// | 지출 추이 막대        | TrendDsScreen       | _chartsCard 왼쪽     |
 /// | 품목 비중 / 상세 분석 | DonutDsScreen (Pro) | _chartsCard 오른쪽   |
+/// | 구매한 꽃값 추이      | PriceDsScreen       | _priceTrendCard     |
 /// | 스마트 사입 가이드    | GuideDsScreen (Pro) | _guideCard          |
 /// | 여름철 팁 / 시세      | PriceDsScreen       | _priceCard          |
 /// | 맞춤 사입 리포트 보기 | InsightsDsScreen(Pro)| _insightCard 더보기 |
@@ -92,6 +94,8 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
           _totalCard(d),
           _trendCard(d),
           _mixCard(d),
+          // 🔴 #209 품목 비중 바로 아래, 스마트 사입 가이드 바로 위.
+          _priceTrendCard(),
           _guideSection(d),
           _ctaButton(d),
         ],
@@ -532,6 +536,106 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
     return out;
   }
 
+
+  // ── 3-3 : 구매한 꽃값 추이 (#209) ────────────────────────────────
+  /// 내가 실제로 산 단가가 품목마다 오르내린 흐름.
+  ///
+  /// 🔴 셈은 `fnItemTrends()` **한 곳**에서만 한다. 추이 화면·허브
+  ///    카드와 같은 함수다. 홈에서 또 세면 숫자가 서로 어긋난다.
+  ///
+  /// 🔴 회원·게스트 공통이다. 게스트는 **자기가 찍은 영수증**으로
+  ///    계산되고, 전체 화면으로 갈 때만 `_push` 의 잠금 규칙을 탄다.
+  Widget _priceTrendCard() {
+    final rs = context.watch<ReceiptProvider>().allReceipts;
+    final trends = fnItemTrends(rs);
+    final top3 = trends.take(3).toList();
+
+    return _Tappable(
+      onTap: () => _push(const PriceDsScreen()),
+      radius: FnHome.radius,
+      child: _whiteCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                _SectionTitle('구매한 꽃값 추이'),
+                _MoreLink('전체 보기'),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              '내가 실제로 산 가격 · 내 영수증 기준',
+              style: TextStyle(
+                fontFamily: 'Pretendard',
+                fontSize: 11.5,
+                color: FnHome.muted,
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (top3.isEmpty) ...[
+              const Text(
+                '영수증을 찍으면 구매한 꽃값 흐름이 보여요',
+                style: TextStyle(
+                  fontFamily: 'Pretendard',
+                  fontSize: 13,
+                  height: 1.5,
+                  color: FnHome.muted,
+                ),
+              ),
+              const SizedBox(height: 12),
+              _scanButton(),
+            ] else
+              for (final t in top3)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          t.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: 'Pretendard',
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: FnHome.body,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${CostCalc.won(t.price)}/${t.unit}',
+                        style: const TextStyle(
+                          fontFamily: 'Pretendard',
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: FnHome.title,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '· ${t.deltaLabel}',
+                        style: TextStyle(
+                          fontFamily: 'Pretendard',
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: t.isFirst
+                              ? FnHome.muted
+                              : (t.diff > 0 ? FnHome.coralText : FnHome.muted),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
 
   // ── 4 : 스마트 사입 가이드 ─────────────────────────────────────────
   /// 예전 `_guideCard` + `_priceCard` 를 시안의 한 묶음으로 합쳤다.

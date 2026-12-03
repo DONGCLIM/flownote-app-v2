@@ -193,7 +193,7 @@ class _IntroSplashState extends State<IntroSplash>
           const FnWordmark(height: 28, flat: true),
           const SizedBox(height: 16),
           Text(
-            '꽃은 아름답게, 정산은 정확하게 플로우노트',
+            '꽃은 아름답게, 정산은 간편하게 플로우노트',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontFamily: 'Pretendard',

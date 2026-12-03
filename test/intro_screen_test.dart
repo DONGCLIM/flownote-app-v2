@@ -175,7 +175,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 700));
 
       // 태그라인이 실제 글자로 있어야 한다. (그림이면 못 찾는다)
-      expect(find.text('꽃은 아름답게, 정산은 정확하게 플로우노트'), findsOneWidget);
+      expect(find.text('꽃은 아름답게, 정산은 간편하게 플로우노트'), findsOneWidget);
       // 로고 + 워드마크 = Image 2개. (시안 PNG 한 장이 아니다)
       expect(find.byType(Image), findsNWidgets(2));
       // 넘기는 화면이 아니므로 버튼이 없다.
@@ -206,7 +206,7 @@ void main() {
       ));
       await t.pump(const Duration(milliseconds: 700));
       final wide = t.widget<Text>(
-          find.text('꽃은 아름답게, 정산은 정확하게 플로우노트'));
+          find.text('꽃은 아름답게, 정산은 간편하게 플로우노트'));
 
       await t.binding.setSurfaceSize(const Size(390, 844));
       await t.pumpWidget(const MaterialApp(
@@ -214,7 +214,7 @@ void main() {
       ));
       await t.pump(const Duration(milliseconds: 700));
       final phone = t.widget<Text>(
-          find.text('꽃은 아름답게, 정산은 정확하게 플로우노트'));
+          find.text('꽃은 아름답게, 정산은 간편하게 플로우노트'));
 
       expect(wide.style!.fontSize, phone.style!.fontSize);
     });
