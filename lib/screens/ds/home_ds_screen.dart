@@ -140,14 +140,32 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
   ///
   /// 🔴 #183 에서 문구를 **이번 달 영수증 상태에 따라** 바꿨다.
   ///    영수증이 0건인데 "정리 완료!" 라고 하면 거짓말이 된다.
+  /// 알림 카드 아래 줄. (#210)
+  ///
+  /// 🔴 퍼센트를 쓰지 않는다. 전달에 조금 샀던 품목은 비율이 +967%
+  ///    처럼 튀어서 아무 뜻이 없다. **얼마가 움직였는지**를 적는다.
+  ///    셈은 `fnItemTrends()` 한 곳에서만 한다(#209) — 꽃값 추이 카드와
+  ///    같은 함수라 두 곳의 숫자가 어긋나지 않는다.
+  String? _noticeMoveLine() {
+    final rs = context.watch<ReceiptProvider>().allReceipts;
+    FnItemTrend? top;
+    for (final t in fnItemTrends(rs)) {
+      if (t.isFirst || t.diff == 0) continue;
+      if (top == null || t.diff.abs() > top.diff.abs()) top = t;
+    }
+    if (top == null) return null;
+    final moved = fnMoneyShort(top.diff.abs());
+    return '${top.name} 단가가 전월보다 $moved '
+        '${top.diff > 0 ? '올랐어요' : '내렸어요'}';
+  }
+
   Widget _noticeCard(FnDemoData d) {
     final none = _empty(d) || d.receiptCount == 0;
-    final first = d.insights.isEmpty ? null : d.insights.first;
     final title =
         none ? '이번 주 영수증을 찍어 주세요' : '이번 달 영수증 ${d.receiptCount}매 정리했어요';
     final sub = none
         ? '찍어 두면 매입액과 품목 비중을 바로 정리해 드려요.'
-        : (first == null ? '이번 달 매입을 정리하고 있어요.' : first.text);
+        : (_noticeMoveLine() ?? '이번 달 매입을 정리하고 있어요.');
     return _Tappable(
       // 2026-11-30 사장님 지시 — 눌러도 아무 화면으로 가지 않는다.
       //    카드 표시는 그대로다. (`_Tappable` 은 onTap 이 null 이면
@@ -234,7 +252,7 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
   /// 예전 `_totalCard` 와 같은 수치(총지출/전월/영수증수/변동폭)를 쓰되,
   /// 시안처럼 코랄 그라디언트 카드 + 흰 통계 패널로 그린다.
   Widget _totalCard(FnDemoData d) {
-    final up = d.pctUp >= 0;
+    final up = d.thisMonth >= d.lastMonth;
     // 🔴 #183 영수증이 한 장도 없으면 시안 데모 숫자(305만)를 그리지 않는다.
     //    사장님이 자기 가게 매입으로 오해하신다. 0원으로 적고, 전월·변동폭
     //    처럼 셈이 안 되는 칸은 '-' 로 비워 둔다.
@@ -322,10 +340,14 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
                     _stat('영수증', none ? '0매' : '${d.receiptCount}매',
                         FnHome.title),
                     const _StatDivider(),
+                    // 🔴 #210 퍼센트 대신 **금액**. 전월 기록이 없으면 '-'.
                     _stat(
-                      '변동폭',
-                      none ? '-' : '${up ? '+' : ''}${d.pctUp}%',
-                      up ? FnHome.coralText : FnColors.statusPositive,
+                      '전월보다',
+                      (none || d.lastMonth <= 0)
+                          ? '-'
+                          : '${up ? '+' : '−'}'
+                              '${fnMoneyShort((d.thisMonth - d.lastMonth).abs())}',
+                      up ? FnHome.coralText : FnHome.muted,
                     ),
                   ],
                 ),
@@ -588,53 +610,83 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
               const SizedBox(height: 12),
               _scanButton(),
             ] else
-              for (final t in top3)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          t.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: 'Pretendard',
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: FnHome.body,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${CostCalc.won(t.price)}/${t.unit}',
-                        style: const TextStyle(
-                          fontFamily: 'Pretendard',
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: FnHome.title,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '· ${t.deltaLabel}',
-                        style: TextStyle(
-                          fontFamily: 'Pretendard',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: t.isFirst
-                              ? FnHome.muted
-                              : (t.diff > 0 ? FnHome.coralText : FnHome.muted),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              for (var i = 0; i < top3.length; i++) ...[
+                if (i > 0)
+                  const Divider(
+                      height: 1, thickness: 1, color: FnHome.cardLine),
+                _priceRow(top3[i]),
+              ],
           ],
         ),
       ),
     );
+  }
+
+  /// 꽃값 추이 카드의 품목 한 줄. (#210)
+  ///
+  /// 🔴 왼쪽에 품목명, 오른쪽 위에 단가, 그 아래 작게 증감 금액.
+  ///    홈에서는 **퍼센트를 숨긴다** — 작은 글씨에 괄호까지 들어가면
+  ///    한눈에 안 읽힌다. 자세한 비율은 전체 화면에서 본다.
+  Widget _priceRow(FnItemTrend t) {
+    // 증감에서 퍼센트 괄호를 떼어 낸다. `▲ 1,000원 (+14.3%)` → `▲ 1,000원`
+    final delta = t.deltaLabel.replaceFirst(RegExp(r'\s*\(.*\)$'), '');
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Text(
+              t.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: 'Pretendard',
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: FnHome.body,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '${CostCalc.won(t.price)}/${_shortUnit(t.unit)}',
+                style: const TextStyle(
+                  fontFamily: 'Pretendard',
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: FnHome.title,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                delta,
+                style: TextStyle(
+                  fontFamily: 'Pretendard',
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: (!t.isFirst && t.diff > 0)
+                      ? FnHome.coralText
+                      : FnHome.muted,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 단위를 짧게. `단(묶음)` → `단` (#210)
+  ///
+  /// 🔴 영수증에 적힌 괄호 설명은 홈의 좁은 줄에서 자리만 먹는다.
+  static String _shortUnit(String u) {
+    final cut = u.split(RegExp(r'[(（]')).first.trim();
+    return cut.isEmpty ? u.trim() : cut;
   }
 
   // ── 4 : 스마트 사입 가이드 ─────────────────────────────────────────
@@ -644,109 +696,72 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
   /// 🔴 #183 에서 **안쪽 기능이 보이게** 바꿨다. 카드를 눌러야만 알 수 있던
   ///    하위 화면(예산 검토·원가 계산기 …)을 칩 한 줄로 꺼내 놓았다.
   Widget _guideSection(FnDemoData d) {
-    // 🔴 제목·부제·카드가 한 덩어리로 눌린다.
-    //    예전에는 흰 카드만 눌렸다. 사장님이 제목을 눌렀을 때 아무 일도
-    //    안 일어나면 "고장났나" 하게 된다. 그래서 묶음 전체를 감쌌다.
+    // 🔴 #210 제목·설명·"전체 보기" 를 **카드 안으로** 넣었다.
+    //    전에는 카드 밖에 떠 있어서 다른 홈 카드와 모양이 달랐다.
     //
-    // 🔴 `behavior: opaque` 를 준다. Column 의 글자 사이 빈 곳은 기본값
-    //    (`deferToChild`)이면 터치를 안 받아서, 여백을 누르면 반응이 없다.
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _Tappable(
-          onTap: _openGuide,
-          radius: FnHome.radius,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
+    // 🔴 지운 것: 권장 사입 주기 · 권장 절화 비중(둘 다 '예시' 값이라
+    //    사장님 가게 숫자로 오해하기 쉬웠다), 카드 밖에서 잘려 보이던
+    //    알약 버튼 줄. 팁 상자는 **모양 그대로** 남긴다.
+    return _whiteCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // 제목 줄 — 다른 카드와 같은 자리, 같은 글씨.
+          _Tappable(
+            onTap: _openGuide,
+            radius: 8,
+            child: const Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                _SectionTitle('스마트 사입 가이드'),
+                _MoreLink('전체 보기'),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '내 영수증으로 사입 계획을 세워요',
+            style: TextStyle(
+              fontFamily: 'Pretendard',
+              fontSize: 11.5,
+              color: FnHome.muted,
+            ),
+          ),
+          const SizedBox(height: 12),
+          // 오늘의 팁 — 지금 모양 그대로.
+          _tipBox(d),
+          const SizedBox(height: 14),
+          // 바로가기 네 개. 허브 카드와 **같은 아이콘**을 쓴다.
+          Row(
             children: [
-              const Padding(
-                padding: EdgeInsets.only(left: 2, bottom: 2),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Text(
-                      '스마트 사입 가이드',
-                      style: TextStyle(
-                        fontFamily: 'Pretendard',
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: FnHome.title,
-                      ),
-                    ),
-                    _MoreLink('전체보기'),
-                  ],
-                ),
-              ),
-              const Padding(
-                padding: EdgeInsets.only(left: 2, bottom: 12),
-                child: Text(
-                  '지난 매입 데이터로 올해 시즌과 월별 사입 기준을 세워요',
-                  style: TextStyle(
-                    fontFamily: 'Pretendard',
-                    fontSize: 12.5,
-                    height: 1.4,
-                    color: FnHome.body,
+              for (final it in _guideShortcuts) ...[
+                Expanded(
+                  child: _GuideShortcut(
+                    icon: it.$2,
+                    label: it.$3,
+                    onTap: () => _openGuideMenu(it.$1),
                   ),
                 ),
-              ),
-              Container(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                decoration: BoxDecoration(
-                  // 시안 실측 순백. 그림자 Δ 15.9.
-                  color: FnHome.card,
-                  borderRadius: BorderRadius.circular(FnHome.radius),
-                  border: Border.all(color: FnHome.cardLine),
-                  boxShadow: FnHome.shadowCard,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IntrinsicHeight(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: _guideStat(
-                              Icons.event_repeat_rounded,
-                              '권장 사입 주기',
-                              '주 3회 분할',
-                              '회수 분산 권장일 분산',
-                              FnHome.title,
-                              example: true,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: _guideStat(
-                              Icons.local_florist_rounded,
-                              '권장 절화 비중',
-                              '55%',
-                              '기본 소재 추천',
-                              FnHome.coralText,
-                              example: true,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    _tipBox(d),
-                  ],
-                ),
-              ),
+              ],
             ],
           ),
-        ),
-        // ── 바로가기 칩 ─────────────────────────────────────────────
-        const SizedBox(height: 10),
-        _GuideChips(onTap: _openGuideMenu),
-      ],
+        ],
+      ),
     );
   }
+
+  /// 가이드 바로가기 네 개. (키, 아이콘, 글자) (#210)
+  ///
+  /// 🔴 아이콘은 스마트 사입 가이드 허브의 카드와 **같은 것**을 쓴다.
+  ///    두 화면에서 같은 기능이 다른 그림이면 다른 기능으로 보인다.
+  static const _guideShortcuts = <(String, IconData, String)>[
+    ('list', Icons.checklist_rounded, '사입 리스트'),
+    ('budget', Icons.account_balance_wallet_outlined, '예산 검토'),
+    ('cost', Icons.calculate_outlined, '원가 계산기'),
+    ('season', Icons.show_chart_rounded, '시즌 비교'),
+  ];
+
 
   /// 가이드 바로가기 칩이 가는 곳.
   ///
@@ -785,83 +800,6 @@ class _HomeDsScreenState extends State<HomeDsScreen> {
     _proModal(
       '🔒 스마트 사입 가이드는\nPro 전용이에요',
       '지난 시즌과 월별 흐름을 분석해\n다음 사입을 더 알뜰하게 준비하도록 도와드려요.',
-    );
-  }
-
-  Widget _guideStat(
-      IconData icon, String label, String value, String sub, Color color,
-      {bool example = false}) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          children: [
-            Icon(icon, size: 13, color: FnHome.muted),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontFamily: 'Pretendard',
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: FnHome.muted,
-                ),
-              ),
-            ),
-            // 🔴 아직 계산하지 않는 값이다. 작은 글씨로 '예시' 를 붙여
-            //    사장님이 자기 가게 숫자로 오해하지 않게 한다. (#183)
-            if (example) ...[
-              const SizedBox(width: 4),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: FnHome.coralFaint,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  '예시',
-                  style: TextStyle(
-                    fontFamily: 'Pretendard',
-                    fontSize: 9,
-                    fontWeight: FontWeight.w700,
-                    color: FnHome.coralText,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 6),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(
-            value,
-            style: TextStyle(
-              fontFamily: 'Pretendard',
-              fontSize: 15.5,
-              fontWeight: FontWeight.w800,
-              color: color,
-            ),
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          sub,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontFamily: 'Pretendard',
-            fontSize: 10.5,
-            color: FnHome.muted,
-          ),
-        ),
-      ],
     );
   }
 
@@ -1150,59 +1088,56 @@ class _CardEmpty extends StatelessWidget {
       );
 }
 
-/// 스마트 사입 가이드 아래 바로가기 칩 한 줄.
+/// 가이드 카드 안 바로가기 하나 — 둥근 연한 코랄 아이콘 + 글자. (#210)
 ///
-/// 🔴 가로 스크롤로 둔다. 칩이 다섯 개라 390dp 에서 줄을 넘치는데,
-///    `Wrap` 으로 두 줄을 만들면 카드보다 칩이 커 보여 주객이 바뀐다.
-class _GuideChips extends StatelessWidget {
-  const _GuideChips({required this.onTap});
+/// 🔴 허브 카드(`_GuideMenuCard`)와 같은 모양새다. 색·모서리는
+///    홈 토큰(`FnHome`)을 그대로 쓰고 새 색을 만들지 않았다.
+class _GuideShortcut extends StatelessWidget {
+  const _GuideShortcut({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
 
-  final ValueChanged<String> onTap;
-
-  /// (키, 보이는 글자). 키는 `_openGuideMenu` 가 쓴다.
-  static const items = <(String, String)>[
-    ('budget', '예산 검토'),
-    ('cost', '원가 계산기'),
-    ('season', '시즌 비교'),
-    ('list', '사입 리스트'),
-    ('memo', '메모장'),
-  ];
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 34,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.only(left: 2, right: 2),
-        itemCount: items.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 8),
-        itemBuilder: (_, i) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => onTap(items[i].$1),
-          child: Container(
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 13),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
             decoration: BoxDecoration(
-              color: FnHome.card,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: FnHome.cardLine),
+              color: FnHome.coralFaint,
+              borderRadius: BorderRadius.circular(12),
             ),
-            child: Text(
-              items[i].$2,
-              style: const TextStyle(
-                fontFamily: 'Pretendard',
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: FnHome.body,
-              ),
+            child: Icon(icon, size: 19, color: FnHome.coralText),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontFamily: 'Pretendard',
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: FnHome.body,
             ),
           ),
-        ),
+        ],
       ),
     );
   }
 }
+
 
 /// 코랄 카드 안 통계 패널의 세로 구분선. 시안에서 아주 옅은 회색이었다.
 class _StatDivider extends StatelessWidget {
