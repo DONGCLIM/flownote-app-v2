@@ -24,7 +24,6 @@ import '../../widgets/fn_inquiry_parts.dart';
 import 'fn_data.dart';
 import 'purchase_memo_ds_screen.dart';
 import 'saved_lists_ds_screen.dart';
-import 'season_ds_screen.dart';
 
 /// 시안 `AppH3`의 서브 화면들을 1:1로 옮긴 파일.
 /// trend / donut / price / insights / compare / guide(+season/cost/budget)
@@ -1080,7 +1079,7 @@ class _PriceVendorCard extends StatelessWidget {
 ///   │ +12.0%        7,140원 → 8,000원      │
 ///   │ 절감 여지 77,000원                    │
 ///   │ 지난 3개월 평균보다 …                 │
-///   └ 시세 흐름 보기 ›                      ┘ → SeasonDsScreen
+///   └ 구매한 꽃값 추이 보기 ›                ┘ → PriceDsScreen
 ///   내 영수증 데이터를 기반으로 계산해요
 /// ```
 ///
@@ -1110,8 +1109,8 @@ class InsightsDsScreen extends StatefulWidget {
 }
 
 class _InsightsDsScreenState extends State<InsightsDsScreen> {
-  /// null 이면 전체. 아니면 그 종류만.
-  InsightKind? _filter;
+  /// null 이면 전체. 아니면 그 묶음만. (#212 묶음 이름을 글자로 든다)
+  String? _filter;
 
   MonthlyInsightReport? _build() {
     final given = widget.report;
@@ -1127,21 +1126,221 @@ class _InsightsDsScreenState extends State<InsightsDsScreen> {
     }
   }
 
+  /// 내 영수증. Provider 가 없는 자리에서는 빈 목록이다.
+  List<ReceiptModel> _receipts() {
+    try {
+      return context.watch<ReceiptProvider>().allReceipts;
+    } catch (_) {
+      return const <ReceiptModel>[];
+    }
+  }
+
   /// 루트로 나간 뒤 스캔 탭을 연다. (#113 과 같은 방식)
   void _goScan() {
     FnTabIntent.request('scan');
     Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
-  void _openSeason() {
+  void _open(Widget page) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const SeasonDsScreen()),
+      MaterialPageRoute<void>(builder: (_) => page),
     );
+  }
+
+  // ── 카드 만들기 ──────────────────────────────────────────────
+  //
+  // 🔴 #212 **새 계산을 만들지 않았다.** 이미 있는 것만 가져다 쓴다.
+  //    · 단가·거래처 → `fnItemTrends()` (구매한 꽃값 추이, #209)
+  //    · 부자재 비중 → `MonthlyInsight.groupOf()` (홈 품목 비중, #183)
+  //    · 지출 증가   → `MonthlyInsight.build()` 가 이미 센 지출 카드
+  //    영수증은 읽기만 한다.
+
+  /// 목적격 조사. `거베라를` · `장미을` 이 아니라 `장미를`.
+  static String _obj(String name) {
+    if (name.isEmpty) return '$name를';
+    final c = name.codeUnitAt(name.length - 1);
+    final hasFinal =
+        c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 != 0;
+    return hasFinal ? '$name을' : '$name를';
+  }
+
+  /// ③ 단가 카드 — 지난번보다 10% 넘게 움직인 품목, 최대 3개. (#212)
+  List<_Row> _priceRows(List<ReceiptModel> rs, DateTime month) {
+    final out = <_Row>[];
+    for (final t in fnItemTrends(rs)) {
+      if (t.isFirst) continue;
+      // 이번 달에 산 것만 본다.
+      if (t.last.date.year != month.year ||
+          t.last.date.month != month.month) {
+        continue;
+      }
+      final before = t.before;
+      if (before <= 0) continue;
+      if ((t.diff / before).abs() <= MonthlyInsight.riseThreshold) continue;
+
+      final up = t.diff > 0;
+      out.add(_Row(
+        kind: '단가',
+        title: up
+            ? '${t.name} 단가가 올랐어요'
+            : '${_obj(t.name)} 더 싸게 샀어요',
+        big: '${up ? '▲' : '▼'} ${CostCalc.won(t.diff.abs())}',
+        rise: up,
+        sub: '지난번 ${CostCalc.won(before)} → 이번 ${CostCalc.won(t.price)}',
+        linkLabel: '구매한 꽃값 추이 보기',
+        onLink: () => _open(const PriceDsScreen()),
+        weight: t.diff.abs(),
+      ));
+    }
+    out.sort((a, b) => b.weight.compareTo(a.weight));
+    return out.length <= 3 ? out : out.sublist(0, 3);
+  }
+
+  /// ④ 거래처 카드 — 최근 4주 안에 두 곳 이상에서 산 품목. (#212)
+  ///
+  /// 🔴 절감액은 셈하지 않는다(사장님 지시). 값만 나란히 보여 드린다.
+  _Row? _vendorRow(List<ReceiptModel> rs) {
+    final fresh = DateTime.now().subtract(const Duration(days: 28));
+    _Row? best;
+    var widest = 0.0;
+
+    for (final t in fnItemTrends(rs)) {
+      // `byVendor` 는 거래처마다 최근 한 건을, 싼 곳부터 돌려준다. (#209)
+      final recent =
+          t.byVendor.where((b) => !b.date.isBefore(fresh)).toList();
+      if (recent.length < 2) continue;
+      final gap = recent.last.price - recent.first.price;
+      if (gap <= 0 || gap <= widest) continue;
+
+      widest = gap;
+      final shown = recent.length <= 3 ? recent : recent.sublist(0, 3);
+      best = _Row(
+        kind: '거래처',
+        title: '${t.name}, 거래처마다 가격이 달라요',
+        mid: '${shown.map((b) => '${b.vendor} ${CostCalc.won(b.price)}')
+            .join(' / ')} (최근 4주)',
+        linkLabel: '구매한 꽃값 추이 보기',
+        onLink: () => _open(const PriceDsScreen()),
+      );
+    }
+    return best;
+  }
+
+  /// ⑤ 부자재 카드 — 비중이 지난달보다 5%p 넘게 늘었을 때만. (#212)
+  _Row? _supplyRow(List<ReceiptModel> rs, DateTime month) {
+    final prev = DateTime(month.year, month.month - 1);
+
+    // 분류는 `MonthlyInsight.groupOf()` 를 **그대로 쓴다.** 홈 품목 비중과
+    // 같은 기준이라 두 화면의 비중이 어긋나지 않는다.
+    double supplyOf(DateTime m) => _sum(rs, m, onlySupply: true);
+    double allOf(DateTime m) => _sum(rs, m, onlySupply: false);
+
+    final curAll = allOf(month);
+    final prevAll = allOf(prev);
+    if (curAll <= 0 || prevAll <= 0) return null;
+
+    final curSupply = supplyOf(month);
+    final prevSupply = supplyOf(prev);
+    final curShare = curSupply / curAll;
+    final prevShare = prevSupply / prevAll;
+    if (curShare - prevShare <= 0.05) return null;
+
+    final more = curSupply - prevSupply;
+    if (more <= 0) return null;
+
+    return _Row(
+      kind: '지출',
+      title: '부자재가 늘었어요',
+      big: '부자재에 ${fnMoneyShort(more)} 더 썼어요',
+      rise: true,
+      sub: '비중 ${(prevShare * 100).round()}% → '
+          '${(curShare * 100).round()}%',
+      body: '롤 단위 부자재는 남은 재고를 확인해 보세요.',
+      linkLabel: '품목 분석 보기',
+      onLink: () => _open(const ItemSpendDsScreen()),
+    );
+  }
+
+  /// 한 달 매입액. [onlySupply] 면 부자재만.
+  static double _sum(List<ReceiptModel> rs, DateTime m,
+      {required bool onlySupply}) {
+    var total = 0.0;
+    for (final r in rs) {
+      if (r.date.year != m.year || r.date.month != m.month) continue;
+      for (final it in r.items) {
+        if (it.name.trim().isEmpty) continue;
+        final amount = it.unitPrice * it.quantity;
+        if (amount <= 0) continue;
+        if (onlySupply &&
+            MonthlyInsight.groupOf(it.name) != ItemGroup.supply) {
+          continue;
+        }
+        total += amount;
+      }
+    }
+    return total;
+  }
+
+  /// ② 지출 카드 — 이미 센 지출 카드를 **금액 중심**으로 다시 적는다. (#212)
+  _Row? _spendRow(MonthlyInsightReport report) {
+    for (final c in report.cards) {
+      if (c.kind != InsightKind.spending) continue;
+      if (c.ratio == 0) continue;
+      // 평소 금액 = 이번 달 매입 ÷ (1 + 늘어난 비율). 같은 수치를 되돈 것이다.
+      final base = report.monthTotal / (1 + c.ratio);
+      final diff = report.monthTotal - base;
+      // 퍼센트는 `fnDelta` 가 적어 준 괄호만 떼어 쓴다. (#200)
+      final pct =
+          RegExp(r'\([^)]*\)').firstMatch(fnDelta(diff, base))?.group(0);
+      return _Row(
+        kind: '지출',
+        title: c.title,
+        big: '평소보다 ${fnMoneyShort(diff.abs())} '
+            '${diff >= 0 ? '더 썼어요' : '덜 썼어요'}',
+        rise: diff >= 0,
+        tail: pct,
+        sub: c.fromTo,
+        linkLabel: '지출 추이 보기',
+        onLink: () => _open(const TrendDsScreen()),
+      );
+    }
+    return null;
+  }
+
+  /// 첫 달 리포트의 비중·품목 카드는 이미 있는 것을 그대로 옮긴다.
+  List<_Row> _keptRows(MonthlyInsightReport report) => [
+        for (final c in report.cards)
+          if (c.kind == InsightKind.mix || c.kind == InsightKind.top)
+            _Row(
+              kind: c.badge,
+              title: c.title,
+              big: c.lines.isEmpty ? c.big : null,
+              sub: c.lines.isEmpty ? c.fromTo : null,
+              lines: c.lines,
+              body: c.body,
+            ),
+      ];
+
+  List<_Row> _rows(MonthlyInsightReport report) {
+    final rs = _receipts();
+    final month = report.month;
+    final out = <_Row>[..._priceRows(rs, month)];
+    final spend = _spendRow(report);
+    if (spend != null) out.add(spend);
+    final supply = _supplyRow(rs, month);
+    if (supply != null) out.add(supply);
+    final vendor = _vendorRow(rs);
+    if (vendor != null) out.add(vendor);
+    out.addAll(_keptRows(report));
+    return out;
   }
 
   @override
   Widget build(BuildContext context) {
     final report = _build();
+    final rows = report == null ? const <_Row>[] : _rows(report);
+    final shown =
+        rows.where((r) => _filter == null || r.kind == _filter).toList();
 
     return FnShell(
       navTitle: '월별 인사이트',
@@ -1159,35 +1358,29 @@ class _InsightsDsScreenState extends State<InsightsDsScreen> {
               const SizedBox(height: FnDs.gapM),
               FnPrimaryButton(label: '영수증 스캔하기', onTap: _goScan),
             ] else ...[
-              _InsightHeadCard(report: report),
-              if (!report.isEmpty) ...[
+              _InsightHeadCard(report: report, found: rows.length),
+              if (rows.isNotEmpty) ...[
                 const SizedBox(height: FnDs.gapM),
                 _InsightChips(
-                  report: report,
+                  rows: rows,
                   selected: _filter,
                   onTap: (k) => setState(() => _filter = k),
                 ),
-                for (final c in report.cards)
-                  if (_filter == null || c.kind == _filter) ...[
-                    const SizedBox(height: FnDs.gapM),
-                    _InsightCardView(
-                      card: c,
-                      // 단가 카드에서만 시세 화면으로 갈 수 있다.
-                      onLink: c.kind == InsightKind.unitPrice
-                          ? _openSeason
-                          : null,
-                    ),
-                  ],
+                for (final r in shown) ...[
+                  const SizedBox(height: FnDs.gapM),
+                  _InsightCardView(row: r),
+                ],
               ] else ...[
                 const SizedBox(height: FnDs.gapM),
                 const _InsightEmpty(
                   text: '이번 달은 살펴볼 항목이 없어요. 잘 관리하고 계세요!',
                 ),
               ],
-              if (report.isFirstMonth) ...[
+              // 🔴 #212 아직 자료가 적어 카드가 얼마 없을 때만 알려 드린다.
+              if (rows.length <= 2) ...[
                 const SizedBox(height: FnDs.gapM),
-                const Text(
-                  MonthlyInsightReport.firstMonthNote,
+                Text(
+                  '영수증이 쌓이면 분석이 늘어나요 · 지금 ${report.receiptCount}매',
                   style: FnDs.tsSub,
                 ),
               ],
@@ -1204,14 +1397,64 @@ class _InsightsDsScreenState extends State<InsightsDsScreen> {
   }
 }
 
+/// 인사이트 한 장에 들어가는 값. (#212)
+@immutable
+class _Row {
+  const _Row({
+    required this.kind,
+    required this.title,
+    this.big,
+    this.tail,
+    this.mid,
+    this.sub,
+    this.body,
+    this.lines = const [],
+    this.rise = false,
+    this.linkLabel,
+    this.onLink,
+    this.weight = 0,
+  });
+
+  /// 알약에 쓰는 묶음 이름. `단가` · `지출` · `거래처` …
+  final String kind;
+
+  final String title;
+
+  /// 왼쪽 큰 글자.
+  final String? big;
+
+  /// 큰 글자 뒤에 붙는 작은 글자. 지출 카드의 `(+21.0%)`.
+  final String? tail;
+
+  /// 큰 글자 대신 쓰는 가운데 줄. 거래처 카드가 쓴다.
+  final String? mid;
+
+  /// 오른쪽(또는 아래) 작은 글자.
+  final String? sub;
+
+  final String? body;
+
+  /// 여러 줄로 보여 줄 때. (많이 산 품목)
+  final List<String> lines;
+
+  /// 오른 것을 알리는 카드인가. 글자를 코랄로 쓴다.
+  final bool rise;
+
+  final String? linkLabel;
+  final VoidCallback? onLink;
+
+  /// 고를 때 쓰는 크기. 큰 것부터 보여 준다.
+  final double weight;
+}
+
 /// 맨 위 코랄 카드 — 이 달에 무엇을 찾았는지 한눈에.
-///
-/// 첫 달 리포트도 **같은 카드**를 쓴다. 비교할 게 없을 때만 가운데 큰 글자가
-/// `절감 여지` 대신 `매입` 이 된다.
 class _InsightHeadCard extends StatelessWidget {
-  const _InsightHeadCard({required this.report});
+  const _InsightHeadCard({required this.report, required this.found});
 
   final MonthlyInsightReport report;
+
+  /// 찾은 카드 수.
+  final int found;
 
   static const _dim = TextStyle(
     fontFamily: FnDs.font,
@@ -1223,21 +1466,10 @@ class _InsightHeadCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final first = report.isFirstMonth;
 
-    // 둘째 줄 — 비교 리포트는 찾은 건수, 첫 달은 집계 기간.
-    final second = first
-        ? report.periodNote
-        : '살펴볼 항목 ${report.cards.length}건';
-
-    // 가운데 큰 글자.
-    final big = first
-        ? '매입 ${InsightFmt.won(report.monthTotal)}'
-        : '절감 여지 ${InsightFmt.wonFloor(report.totalSaving)}';
-
-    // 맨 아랫줄.
-    final bottom = first
-        ? '영수증 ${report.receiptCount}매 · ${report.month.month}월 한 달 분석이에요'
-        : '영수증 ${report.receiptCount}매 · '
-            '매입 ${InsightFmt.won(report.monthTotal)}';
+    // 🔴 #212 '절감 여지' 를 뺐다. 아껴질 돈을 미리 말하면 그만큼
+    //    안 아껴졌을 때 거짓이 된다. 대신 **이미 센 숫자**만 적는다.
+    final big = '이번 달 매입 ${fnMoneyShort(report.monthTotal)} · '
+        '영수증 ${report.receiptCount}매';
 
     return Container(
       width: double.infinity,
@@ -1265,36 +1497,32 @@ class _InsightHeadCard extends StatelessWidget {
               ),
             ),
           ),
-          if (second != null) ...[
-            const SizedBox(height: FnDs.gapS),
-            Text(
-              second,
+          const SizedBox(height: FnDs.gapS),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              big,
+              textAlign: TextAlign.center,
+              maxLines: 1,
               style: const TextStyle(
                 fontFamily: FnDs.font,
-                fontSize: FnDs.fontS,
-                fontWeight: FontWeight.w600,
-                color: Color(0xCCFFFFFF),
+                fontSize: FnDs.fontXl,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+                color: FnDs.onCoral,
               ),
-            ),
-          ],
-          const SizedBox(height: FnDs.gap2xs),
-          Text(
-            big,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontFamily: FnDs.font,
-              fontSize: FnDs.font2xl,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.5,
-              color: FnDs.onCoral,
             ),
           ),
           const SizedBox(height: FnDs.gapXs),
-          Text(bottom, textAlign: TextAlign.center, style: _dim),
-          // 무엇과 견준 숫자인지 적어 둔다. 안 적으면 어디서 온 %인지 모른다.
+          Text('살펴볼 항목 $found건',
+              textAlign: TextAlign.center, style: _dim),
+          // 무엇과 견준 숫자인지 적어 둔다. 안 적으면 어디서 온 값인지 모른다.
           if (!first) ...[
             const SizedBox(height: FnDs.gap2xs),
             Text(report.compareNote, textAlign: TextAlign.center, style: _dim),
+          ] else if (report.periodNote != null) ...[
+            const SizedBox(height: FnDs.gap2xs),
+            Text(report.periodNote!, textAlign: TextAlign.center, style: _dim),
           ],
         ],
       ),
@@ -1302,31 +1530,29 @@ class _InsightHeadCard extends StatelessWidget {
   }
 }
 
-/// 전체 / 단가 / 지출 / 비중 / 품목 칩. 0개짜리는 아예 안 보여준다.
+/// 전체 / 단가 / 지출 / 거래처 … 알약. **카드가 있는 묶음만** 보인다.
 class _InsightChips extends StatelessWidget {
   const _InsightChips({
-    required this.report,
+    required this.rows,
     required this.selected,
     required this.onTap,
   });
 
-  final MonthlyInsightReport report;
-  final InsightKind? selected;
-  final ValueChanged<InsightKind?> onTap;
+  final List<_Row> rows;
+  final String? selected;
+  final ValueChanged<String?> onTap;
 
-  static const _order = [
-    (InsightKind.unitPrice, '단가'),
-    (InsightKind.spending, '지출'),
-    (InsightKind.mix, '비중'),
-    (InsightKind.top, '품목'),
-  ];
+  /// 보여 줄 차례. 부자재 카드는 `지출` 에 들어간다.
+  static const _order = ['단가', '지출', '거래처', '비중', '품목'];
 
   @override
   Widget build(BuildContext context) {
-    final chips = <(String, InsightKind?)>[
-      ('전체 ${report.cards.length}', null),
-      for (final (kind, label) in _order)
-        if (report.countOf(kind) > 0) ('$label ${report.countOf(kind)}', kind),
+    int countOf(String k) => rows.where((e) => e.kind == k).length;
+
+    final chips = <(String, String?)>[
+      ('전체 ${rows.length}', null),
+      for (final k in _order)
+        if (countOf(k) > 0) ('$k ${countOf(k)}', k),
     ];
 
     return SizedBox(
@@ -1347,12 +1573,9 @@ class _InsightChips extends StatelessWidget {
 
 /// 인사이트 한 장.
 class _InsightCardView extends StatelessWidget {
-  const _InsightCardView({required this.card, this.onLink});
+  const _InsightCardView({required this.row});
 
-  final InsightCard card;
-
-  /// 카드 아래 바로가기 줄. 없으면 줄을 아예 안 그린다.
-  final VoidCallback? onLink;
+  final _Row row;
 
   @override
   Widget build(BuildContext context) {
@@ -1372,7 +1595,7 @@ class _InsightCardView extends StatelessWidget {
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(
-                card.badge,
+                row.kind,
                 style: const TextStyle(
                   fontFamily: FnDs.font,
                   fontSize: FnDs.fontXs,
@@ -1383,11 +1606,11 @@ class _InsightCardView extends StatelessWidget {
             ),
           ),
           const SizedBox(height: FnDs.gapXs),
-          Text(card.title, style: FnDs.tsSection),
+          Text(row.title, style: FnDs.tsSection),
           const SizedBox(height: FnDs.gapS),
           // 여러 줄짜리(많이 산 품목)는 큰 숫자 대신 줄을 늘어놓는다.
-          if (card.lines.isNotEmpty)
-            for (var i = 0; i < card.lines.length; i++) ...[
+          if (row.lines.isNotEmpty)
+            for (var i = 0; i < row.lines.length; i++) ...[
               if (i > 0) const SizedBox(height: FnDs.gapXs),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1404,7 +1627,7 @@ class _InsightCardView extends StatelessWidget {
                   const SizedBox(width: FnDs.gapXs),
                   Expanded(
                     child: Text(
-                      card.lines[i],
+                      row.lines[i],
                       style: const TextStyle(
                         fontFamily: FnDs.font,
                         fontSize: FnDs.fontS,
@@ -1416,78 +1639,76 @@ class _InsightCardView extends StatelessWidget {
                 ],
               ),
             ]
-          else
+          else if (row.mid != null)
+            // 거래처 카드 — 값을 나란히 적는다.
+            Text(
+              row.mid!,
+              style: const TextStyle(
+                fontFamily: FnDs.font,
+                fontSize: FnDs.fontM,
+                height: 1.5,
+                fontWeight: FontWeight.w700,
+                color: FnDs.title,
+              ),
+            )
+          else if (row.big != null) ...[
             Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
               children: [
-                Text(
-                  card.big,
-                  style: TextStyle(
-                    fontFamily: FnDs.font,
-                    fontSize: FnDs.fontXl,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
-                    color: card.isRise ? FnDs.negative : FnDs.title,
-                  ),
-                ),
-                const SizedBox(width: FnDs.gapS),
-                if (card.fromTo != null)
-                  // 🔴 Flexible 로 감싼다. `2,520,000원 → 3,050,000원` 처럼
-                  //    긴 금액이 오면 좁은 폰에서 Row 가 넘쳐 줄무늬가 뜬다.
-                  Flexible(
-                    child: Text(
-                      card.fromTo!,
-                      textAlign: TextAlign.right,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: FnDs.font,
-                        fontSize: FnDs.fontS,
-                        fontWeight: FontWeight.w700,
-                        color: FnDs.title,
-                      ),
+                Flexible(
+                  child: Text(
+                    row.big!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: FnDs.font,
+                      fontSize: FnDs.fontXl,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.5,
+                      color: row.rise ? FnDs.coral : FnDs.title,
                     ),
                   ),
+                ),
+                if (row.tail != null) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    row.tail!,
+                    style: FnDs.tsSub,
+                  ),
+                ],
               ],
             ),
-          // 절감 여지가 없는 카드에는 이 줄을 아예 안 그린다.
-          if (card.saving > 0) ...[
-            const SizedBox(height: FnDs.gapS),
-            const Divider(height: 1, thickness: 1, color: FnDs.hair),
+            if (row.sub != null) ...[
+              const SizedBox(height: FnDs.gap2xs),
+              Text(row.sub!, style: FnDs.tsSub),
+            ],
+          ],
+          if (row.body != null) ...[
             const SizedBox(height: FnDs.gapS),
             Text(
-              '절감 여지 ${InsightFmt.wonFloor(card.saving)}',
+              row.body!,
               style: const TextStyle(
                 fontFamily: FnDs.font,
                 fontSize: FnDs.fontS,
-                fontWeight: FontWeight.w700,
-                color: FnDs.coral,
+                height: 1.5,
+                color: FnDs.body,
               ),
             ),
           ],
-          const SizedBox(height: FnDs.gapS),
-          Text(
-            card.body,
-            style: const TextStyle(
-              fontFamily: FnDs.font,
-              fontSize: FnDs.fontS,
-              height: 1.5,
-              color: FnDs.body,
-            ),
-          ),
           // 갈 화면이 있는 카드에만 바로가기 줄을 그린다.
-          if (onLink != null) ...[
+          if (row.onLink != null && row.linkLabel != null) ...[
             const SizedBox(height: FnDs.gapS),
             const Divider(height: 1, thickness: 1, color: FnDs.hair),
             const SizedBox(height: FnDs.gapS),
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: onLink,
+              onTap: row.onLink,
               child: Row(
                 children: [
-                  const Text(
-                    '시세 흐름 보기',
-                    style: TextStyle(
+                  Text(
+                    row.linkLabel!,
+                    style: const TextStyle(
                       fontFamily: FnDs.font,
                       fontSize: FnDs.fontS,
                       fontWeight: FontWeight.w700,
