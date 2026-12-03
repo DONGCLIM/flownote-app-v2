@@ -3519,9 +3519,14 @@ class FnCostStore {
   static final FnCostStore instance = FnCostStore._();
 
   static const String _kPer = 'fn_cost_per_v1';
+  static const String _kUnit = 'fn_cost_unit_v1';
   static const String _kLast = 'fn_cost_last_v1';
 
   Map<String, double> _per = <String, double>{};
+
+  /// 품목마다 **어떻게 사는가**(단·롤·박스·장·개). (#214)
+  Map<String, String> _unit = <String, String>{};
+
   Map<String, dynamic>? _last;
   bool _ready = false;
 
@@ -3537,6 +3542,7 @@ class FnCostStore {
   }
 
   String get _perKey => '${_kPer}_$_who';
+  String get _unitKey => '${_kUnit}_$_who';
   String get _lastKey => '${_kLast}_$_who';
 
   Future<void> load() async {
@@ -3546,6 +3552,11 @@ class FnCostStore {
       if (rawPer != null) {
         final m = jsonDecode(rawPer) as Map<String, dynamic>;
         _per = m.map((k, v) => MapEntry(k, (v as num).toDouble()));
+      }
+      final rawUnit = p.getString(_unitKey);
+      if (rawUnit != null) {
+        final m = jsonDecode(rawUnit) as Map<String, dynamic>;
+        _unit = m.map((k, v) => MapEntry(k, v.toString()));
       }
       final rawLast = p.getString(_lastKey);
       _last =
@@ -3569,6 +3580,24 @@ class FnCostStore {
     try {
       final p = await SharedPreferences.getInstance();
       await p.setString(_perKey, jsonEncode(_per));
+    } catch (_) {}
+  }
+
+  /// 이 품목은 어떻게 사는가. 넣어 둔 적이 없으면 null. (#214)
+  ///
+  /// 🔴 글자로 주고받는다. 바깥에 비공개 타입을 내보내지 않으려는 것이다.
+  String? unitOf(String name) {
+    final k = fnPriceKey(name);
+    return k.isEmpty ? null : _unit[k];
+  }
+
+  Future<void> rememberUnit(String name, String unitName) async {
+    final k = fnPriceKey(name);
+    if (k.isEmpty || unitName.isEmpty) return;
+    _unit[k] = unitName;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_unitKey, jsonEncode(_unit));
     } catch (_) {}
   }
 
@@ -3606,65 +3635,123 @@ Future<double?> fnLastCostPrice() async {
   return s.lastPrice;
 }
 
-/// 품목 한 줄이 들고 있는 값. (#213)
+/// 품목을 **어떤 묶음으로 사는가.** (#214)
+///
+/// 🔴 단위를 모를 때 '개' 로 채우지 않는다. 15대를 15단으로 세는
+///    사고가 거기서 난다. 모르면 줄 안에서 직접 여쭙는다.
+enum _CostUnit {
+  bunch('단', '대', '1단에 몇 대예요?'),
+  roll('롤', '번', '1롤로 몇 번 포장해요?'),
+  box('박스', '개', '1박스에 몇 개예요?'),
+  sheet('장', '', ''),
+  piece('개', '', '');
+
+  const _CostUnit(this.big, this.sub, this.ask);
+
+  /// 사는 단위. `단` · `롤` · `박스` · `장` · `개`
+  final String big;
+
+  /// 쪼갠 단위. 비어 있으면 쪼개지 않는다(장·개).
+  final String sub;
+
+  /// 묶음 개수를 여쭙는 말.
+  final String ask;
+
+  /// 쪼개 쓰는 묶음인가. 장·개는 한 장이 곧 한 번이다.
+  bool get splits => sub.isNotEmpty;
+
+  /// 화면에서 셀 때 쓰는 단위.
+  String get count => splits ? sub : big;
+
+  static _CostUnit? parse(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return null;
+    for (final u in _CostUnit.values) {
+      if (u.name == s || u.big == s) return u;
+    }
+    // 영수증에 적힌 말이 조금 달라도 알아본다.
+    if (s == '속') return _CostUnit.bunch;
+    if (s == '박') return _CostUnit.box;
+    if (s == '매' || s == '장당') return _CostUnit.sheet;
+    return null;
+  }
+}
+
+/// 품목 한 줄이 들고 있는 값. (#213 · #214)
 class _CostItem {
-  _CostItem({required this.onChanged}) {
+  _CostItem({required this.onChanged, required this.isFlower}) {
     name.addListener(onChanged);
     use.addListener(onChanged);
+    price.addListener(onChanged);
+    // 꽃은 늘 '단 → 대'. 부자재만 어떻게 사는지 여쭙는다.
+    if (isFlower) unit = _CostUnit.bunch;
   }
 
   final VoidCallback onChanged;
 
+  /// 꽃 칸인가. 예시 문구와 기본 단위를 가른다.
+  final bool isFlower;
+
   final TextEditingController name = TextEditingController();
 
-  /// 사용 개수. 입력 칸은 이것 **하나**뿐이다.
+  /// 사용 개수.
   final TextEditingController use = TextEditingController(text: '1');
+
+  /// 묶음 하나 값. 줄 안에서 바로 고칠 수 있다. (#214)
+  final TextEditingController price = TextEditingController();
 
   final FocusNode nameFocus = FocusNode();
 
-  /// 1단 가격. 영수증 최근 단가에서 온다.
-  double bunchPrice = 0;
+  /// 어떻게 사는가. null 이면 아직 못 골랐다(부자재 첫 추가).
+  _CostUnit? unit;
 
-  /// 1단에 몇 대. 품목마다 한 번 넣으면 계정에 기억된다.
-  double perUnit = 1;
+  /// 묶음 하나에 몇 개. 아직 모르면 0.
+  double perUnit = 0;
 
-  /// 그 대수를 아는가. 모르면 1로 두고 넣어 달라고 알린다.
+  /// 그 개수를 아는가.
   bool perKnown = false;
 
-  /// 영수증에 적힌 단위 (`단` · `롤` · `박스` …).
-  String unit = '';
+  _CostUnit get u => unit ?? _CostUnit.bunch;
 
-  String get bigUnit => unit.trim().isEmpty ? '개' : unit.trim();
+  String get bigUnit => u.big;
+  String get countUnit => u.count;
 
-  /// 쪼갠 단위. 단→대, 롤→번, 박스→개.
-  String get subUnit => switch (bigUnit) {
-        '단' => '대',
-        '속' => '대',
-        '롤' => '번',
-        '박스' => '개',
-        '박' => '개',
-        _ => bigUnit,
-      };
+  /// 묶음 값.
+  double get bunchPrice => fnNum(price.text);
 
-  /// 한 대 값.
-  double get each => perUnit <= 0 ? 0 : bunchPrice / perUnit;
+  /// 쪼갠 하나 값.
+  double get each {
+    if (!u.splits) return bunchPrice;
+    return perUnit <= 0 ? 0 : bunchPrice / perUnit;
+  }
 
-  double get amount => each * fnNum(use.text);
+  /// 아직 물어볼 것이 남았는가. 남았으면 **금액을 세지 않는다.**
+  ///
+  /// 🔴 기본값 1 로 계산하지 않는다. 15대가 15단이 되어 열 배 넘게
+  ///    틀어진다. 고르기 전까지는 0 으로 두고 골라 달라고 적는다.
+  bool get needsUnit => unit == null;
+  bool get needsPer => u.splits && !perKnown;
+  bool get ready => !needsUnit && !needsPer;
+
+  double get amount => ready ? each * fnNum(use.text) : 0;
 
   Map<String, dynamic> toJson() => {
         'name': name.text,
         'use': use.text,
+        'price': price.text,
         'per': perUnit,
         'known': perKnown,
-        'unit': unit,
+        'unit': unit?.name,
       };
 
   void fromJson(Map<String, dynamic> m) {
     name.text = (m['name'] as String?) ?? '';
     use.text = (m['use'] as String?) ?? '1';
-    perUnit = (m['per'] as num?)?.toDouble() ?? 1;
+    price.text = (m['price'] as String?) ?? '';
+    perUnit = (m['per'] as num?)?.toDouble() ?? 0;
     perKnown = (m['known'] as bool?) ?? false;
-    unit = (m['unit'] as String?) ?? '';
+    unit = _CostUnit.parse(m['unit'] as String?) ??
+        (isFlower ? _CostUnit.bunch : null);
   }
 
   void dispose() {
@@ -3674,9 +3761,28 @@ class _CostItem {
     use
       ..removeListener(onChanged)
       ..dispose();
+    price
+      ..removeListener(onChanged)
+      ..dispose();
     nameFocus.dispose();
   }
 }
+
+/// 로스 — 퍼센트 대신 **버려 본 대수**로 여쭙는다. (#214)
+const List<(String, double)> _lossChoices = [
+  ('거의 안 버림', 5),
+  ('1대', 10),
+  ('2대', 20),
+  ('3대 이상', 30),
+];
+
+/// 제작 시간 버튼. (#214)
+const List<(String, double)> _minuteChoices = [
+  ('10분', 10),
+  ('20분', 20),
+  ('30분', 30),
+  ('1시간', 60),
+];
 
 class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
   /// 고른 상품 구성. 처음에는 가장 흔한 '꽃다발'이 켜져 있다.
@@ -3685,12 +3791,23 @@ class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
   /// 고른 판매 배수. 처음에는 ×2.5.
   int _mult = 1;
 
+  /// 고른 로스. 처음에는 '1대'(10%).
+  int _lossPick = 1;
+
+  /// 고른 제작 시간. 처음에는 30분. -1 이면 직접 적는다.
+  int _minPick = 2;
+
   final List<_CostItem> _flowers = [];
   final List<_CostItem> _supplies = [];
 
   final _customName = TextEditingController();
+
+  /// 직접 적는 제작 시간.
   final _minutes = TextEditingController(text: '30');
-  final _loss = TextEditingController(text: '8');
+
+  /// 결과 영역으로 밀어 올리는 데 쓴다.
+  final _scroll = ScrollController();
+  final _resultKey = GlobalKey();
 
   /// 저장된 구성을 되살렸는가.
   bool _restored = false;
@@ -3701,10 +3818,9 @@ class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
   @override
   void initState() {
     super.initState();
-    _flowers.add(_newItem());
-    _supplies.add(_newItem());
+    // 🔴 #214 빈 줄을 미리 깔지 않는다. `예) 장미 0원 · 1개 1원` 같은
+    //    빈 껍데기가 먼저 보이면 무엇을 해야 할지 더 헷갈린다.
     _minutes.addListener(_onEdit);
-    _loss.addListener(_onEdit);
     unawaited(_restore());
   }
 
@@ -3717,9 +3833,7 @@ class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
     _minutes
       ..removeListener(_onEdit)
       ..dispose();
-    _loss
-      ..removeListener(_onEdit)
-      ..dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -3737,30 +3851,30 @@ class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
       return;
     }
 
-    void fill(List<_CostItem> dst, String key) {
+    void fill(List<_CostItem> dst, String key, bool flower) {
       final raw = snap[key];
-      if (raw is! List || raw.isEmpty) return;
+      if (raw is! List) return;
       for (final l in dst) {
         l.dispose();
       }
       dst.clear();
       for (final e in raw) {
         if (e is! Map) continue;
-        final it = _newItem();
+        final it = _newItem(flower);
         it.fromJson(Map<String, dynamic>.from(e));
         dst.add(it);
       }
-      if (dst.isEmpty) dst.add(_newItem());
     }
 
     setState(() {
       _preset = (snap['preset'] as num?)?.toInt() ?? 0;
       _mult = (snap['mult'] as num?)?.toInt() ?? 1;
+      _lossPick = (snap['lossPick'] as num?)?.toInt() ?? 1;
+      _minPick = (snap['minPick'] as num?)?.toInt() ?? 2;
       _customName.text = (snap['custom'] as String?) ?? '';
       _minutes.text = (snap['minutes'] as String?) ?? '30';
-      _loss.text = (snap['loss'] as String?) ?? '8';
-      fill(_flowers, 'flowers');
-      fill(_supplies, 'supplies');
+      fill(_flowers, 'flowers', true);
+      fill(_supplies, 'supplies', false);
       _restored = true;
     });
   }
@@ -3771,37 +3885,43 @@ class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
       for (final l in [..._flowers, ..._supplies]) {
         l.dispose();
       }
-      _flowers
-        ..clear()
-        ..add(_newItem());
-      _supplies
-        ..clear()
-        ..add(_newItem());
+      _flowers.clear();
+      _supplies.clear();
       _preset = 0;
       _mult = 1;
+      _lossPick = 1;
+      _minPick = 2;
       _customName.clear();
       _minutes.text = '30';
-      _loss.text = '8';
       _repriced = true;
     });
     unawaited(FnCostStore.instance.clearLast());
   }
 
-  _CostItem _newItem() => _CostItem(onChanged: _onEdit);
+  _CostItem _newItem(bool flower) =>
+      _CostItem(onChanged: _onEdit, isFlower: flower);
 
-  /// 어느 칸이든 바뀌면 다시 그리고, 바뀐 구성을 적어 둔다.
+  /// 어느 칸이든 바뀌면 다시 그린다 → 아래 띠까지 따라 바뀐다.
   void _onEdit() {
     if (mounted) setState(() {});
   }
+
+  /// 지금 쓰는 로스율(%).
+  double get _lossRate => _lossChoices[_lossPick].$2;
+
+  /// 지금 쓰는 제작 시간(분).
+  double get _minuteValue =>
+      _minPick < 0 ? fnNum(_minutes.text) : _minuteChoices[_minPick].$2;
 
   void _remember(_CostOut out) {
     if (!_restored) return;
     unawaited(FnCostStore.instance.saveLast({
       'preset': _preset,
       'mult': _mult,
+      'lossPick': _lossPick,
+      'minPick': _minPick,
       'custom': _customName.text,
       'minutes': _minutes.text,
-      'loss': _loss.text,
       'flowers': [for (final l in _flowers) l.toJson()],
       'supplies': [for (final l in _supplies) l.toJson()],
       'price': out.price,
@@ -3820,20 +3940,30 @@ class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
     }
   }
 
-  /// 되살린 줄의 1단 가격을 **오늘의 최근 단가**로 다시 채운다.
+  /// 되살린 줄의 묶음 가격을 **오늘의 최근 단가**로 다시 채운다.
   void _reprice(PriceBook book) {
     if (!_restored || _repriced) return;
     _repriced = true;
     for (final l in [..._flowers, ..._supplies]) {
       final e = book.lookup(l.name.text);
       if (e == null) continue;
-      l.bunchPrice = e.unitPrice;
-      if (l.unit.trim().isEmpty) l.unit = e.unit;
+      l.price.text = CostCalc.comma(e.unitPrice);
     }
   }
 
   double _sum(List<_CostItem> src) =>
       src.fold<double>(0, (acc, e) => acc + e.amount);
+
+  /// 아래 띠를 누르면 결과 영역으로 밀어 올린다.
+  void _toResult() {
+    final ctx = _resultKey.currentContext;
+    if (ctx == null) return;
+    unawaited(Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOut,
+    ));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3842,14 +3972,12 @@ class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
 
     final flower = _sum(_flowers);
     final supplies = _sum(_supplies);
-    final lossRate = fnNum(_loss.text);
-    final minutes = fnNum(_minutes.text);
 
     _CostOut at(double m) => _costRun(
           flower: flower,
           supplies: supplies,
-          lossRate: lossRate,
-          minutes: minutes,
+          lossRate: _lossRate,
+          minutes: _minuteValue,
           multiplier: m,
         );
 
@@ -3882,70 +4010,176 @@ class _GuideCostDsScreenState extends State<GuideCostDsScreen> {
       ],
       child: ColoredBox(
         color: FnDs.bg,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(
-              FnDs.pagePad, 14, FnDs.pagePad, FnDs.gapXl),
+        child: Column(
           children: [
-            const Text(
-              '영수증의 1단 가격을 대 단위로 쪼개\n'
-              '로스와 인건비를 더해 판매가를 계산해요.',
-              style: FnDs.tsSub,
-            ),
-            const SizedBox(height: FnDs.gapS),
-            _CostPresetChips(
-              selected: _preset,
-              onTap: (i) => setState(() => _preset = i),
-            ),
-            if (_preset == GuideCostDsScreen.customPresetIndex) ...[
-              const SizedBox(height: FnDs.gapS),
-              FnNamedField(
-                label: '상품 이름',
-                controller: _customName,
-                hint: '예) 졸업식 꽃다발',
+            Expanded(
+              child: ListView(
+                controller: _scroll,
+                padding: const EdgeInsets.fromLTRB(
+                    // 🔴 아래 띠가 마지막 카드를 가리지 않게 넉넉히 비운다.
+                    FnDs.pagePad, 14, FnDs.pagePad, 96),
+                children: [
+                  const Text(
+                    '영수증의 묶음 가격을 낱개로 쪼개\n'
+                    '로스와 인건비를 더해 판매가를 계산해요.',
+                    style: FnDs.tsSub,
+                  ),
+                  const SizedBox(height: FnDs.gapS),
+                  _CostPresetChips(
+                    selected: _preset,
+                    onTap: (i) => setState(() => _preset = i),
+                  ),
+                  if (_preset == GuideCostDsScreen.customPresetIndex) ...[
+                    const SizedBox(height: FnDs.gapS),
+                    FnNamedField(
+                      label: '상품 이름',
+                      controller: _customName,
+                      hint: '예) 졸업식 꽃다발',
+                    ),
+                  ],
+                  const SizedBox(height: FnDs.gapM),
+                  _CostLinesCard(
+                    title: '꽃',
+                    addLabel: '꽃 추가',
+                    hint: '예) 장미',
+                    lines: _flowers,
+                    book: book,
+                    emptyHint: '꽃을 한 가지 이상 추가해 주세요.',
+                    onAdd: () =>
+                        setState(() => _flowers.add(_newItem(true))),
+                    onRemove: (i) =>
+                        setState(() => _flowers.removeAt(i).dispose()),
+                    onChanged: _onEdit,
+                  ),
+                  const SizedBox(height: FnDs.gapS),
+                  _CostLinesCard(
+                    title: '부자재',
+                    addLabel: '부자재 추가',
+                    hint: '예) 포장지',
+                    lines: _supplies,
+                    book: book,
+                    emptyHint: '포장지·리본 같은 부자재도 추가해 주세요.',
+                    onAdd: () =>
+                        setState(() => _supplies.add(_newItem(false))),
+                    onRemove: (i) =>
+                        setState(() => _supplies.removeAt(i).dispose()),
+                    onChanged: _onEdit,
+                  ),
+                  const SizedBox(height: FnDs.gapS),
+                  _CostExtraCard(
+                    minutes: _minutes,
+                    minPick: _minPick,
+                    onMinPick: (i) => setState(() => _minPick = i),
+                    minuteValue: _minuteValue,
+                    lossPick: _lossPick,
+                    onLossPick: (i) => setState(() => _lossPick = i),
+                    mult: _mult,
+                    onMult: (i) => setState(() => _mult = i),
+                  ),
+                  const SizedBox(height: FnDs.gapS),
+                  _CostBreakdownCard(key: _resultKey, out: out),
+                  const SizedBox(height: FnDs.gapS),
+                  _CostPriceCard(
+                    out: out,
+                    multiplier: CostCalc.multipliers[_mult],
+                  ),
+                  const SizedBox(height: FnDs.gapS),
+                  _CostTiersCard(at: at, selected: _mult),
+                  const SizedBox(height: FnDs.gapS),
+                  const Text(
+                    '고정비·부가세·카드 수수료 빼기 전 금액이에요.',
+                    style: FnDs.tsSub,
+                  ),
+                ],
               ),
-            ],
-            const SizedBox(height: FnDs.gapM),
-            _CostLinesCard(
-              title: '꽃',
-              lines: _flowers,
-              book: book,
-              emptyHint: '꽃을 한 가지 이상 입력해 주세요.',
-              onAdd: () => setState(() => _flowers.add(_newItem())),
-              onRemove: (i) => setState(() => _flowers.removeAt(i).dispose()),
-              onChanged: _onEdit,
             ),
-            const SizedBox(height: FnDs.gapS),
-            _CostLinesCard(
-              title: '부자재',
-              lines: _supplies,
-              book: book,
-              emptyHint: '부자재(포장지·리본 등)도 입력해 주세요.',
-              onAdd: () => setState(() => _supplies.add(_newItem())),
-              onRemove: (i) => setState(() => _supplies.removeAt(i).dispose()),
-              onChanged: _onEdit,
-            ),
-            const SizedBox(height: FnDs.gapS),
-            _CostExtraCard(
-              minutes: _minutes,
-              loss: _loss,
-              mult: _mult,
-              onMult: (i) => setState(() => _mult = i),
-            ),
-            const SizedBox(height: FnDs.gapS),
-            _CostBreakdownCard(out: out),
-            const SizedBox(height: FnDs.gapS),
-            _CostPriceCard(
+            _CostStickyBar(
               out: out,
-              multiplier: CostCalc.multipliers[_mult],
-            ),
-            const SizedBox(height: FnDs.gapS),
-            _CostTiersCard(at: at, selected: _mult),
-            const SizedBox(height: FnDs.gapS),
-            const Text(
-              '고정비·부가세·카드 수수료 빼기 전 금액이에요.',
-              style: FnDs.tsSub,
+              hasItems: flower > 0 || supplies > 0,
+              onTap: _toResult,
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 화면 맨 아래 붙어 있는 결과 띠. (#214)
+///
+/// 🔴 품목·사용 개수·로스·시간·배수 어느 것을 건드려도 **바로** 바뀐다.
+///    위쪽 카드를 보고 있는 동안에도 지금 판매가가 얼마인지 보여야 한다.
+class _CostStickyBar extends StatelessWidget {
+  const _CostStickyBar({
+    required this.out,
+    required this.hasItems,
+    required this.onTap,
+  });
+
+  final _CostOut out;
+
+  /// 셀 품목이 하나라도 있는가.
+  final bool hasItems;
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: FnDs.card,
+        boxShadow: FnDs.cardShadow,
+      ),
+      child: SafeArea(
+        top: false,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: hasItems ? onTap : null,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+                FnDs.pagePad, FnDs.gapS, FnDs.pagePad, FnDs.gapS),
+            child: hasItems
+                ? Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
+                              children: [
+                                const Text('권장 판매가 ', style: FnDs.tsSub),
+                                Text(
+                                  CostCalc.won(out.price),
+                                  style: const TextStyle(
+                                    fontFamily: FnDs.font,
+                                    fontSize: FnDs.fontL,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.3,
+                                    color: FnDs.coral,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '남는 돈 ${CostCalc.won(out.profit)}',
+                              style: FnDs.tsSub,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(Icons.keyboard_arrow_up_rounded,
+                          size: 22, color: FnDs.sub),
+                    ],
+                  )
+                : const Text(
+                    '꽃을 추가하면 판매가가 계산돼요',
+                    style: FnDs.tsSub,
+                  ),
+          ),
         ),
       ),
     );
@@ -3982,6 +4216,8 @@ class _CostPresetChips extends StatelessWidget {
 class _CostLinesCard extends StatelessWidget {
   const _CostLinesCard({
     required this.title,
+    required this.addLabel,
+    required this.hint,
     required this.lines,
     required this.book,
     required this.emptyHint,
@@ -3991,6 +4227,13 @@ class _CostLinesCard extends StatelessWidget {
   });
 
   final String title;
+
+  /// `꽃 추가` · `부자재 추가`
+  final String addLabel;
+
+  /// 검색 칸 예시. 꽃은 `예) 장미`, 부자재는 `예) 포장지`.
+  final String hint;
+
   final List<_CostItem> lines;
   final PriceBook book;
 
@@ -4001,7 +4244,7 @@ class _CostLinesCard extends StatelessWidget {
   final ValueChanged<int> onRemove;
   final VoidCallback onChanged;
 
-  /// 값이 들어 있는 줄만 센다. 빈 줄은 품목이 아니다.
+  /// 값이 들어 있는 줄만 센다.
   int get _filled => lines.where((e) => e.amount > 0).length;
 
   double get _sum => lines.fold<double>(0, (acc, e) => acc + e.amount);
@@ -4018,34 +4261,34 @@ class _CostLinesCard extends StatelessWidget {
           Row(
             children: [
               Expanded(child: Text(title, style: FnDs.tsSection)),
-              Text(
-                '$_filled개 품목 · ${CostCalc.won(_sum)}',
-                style: const TextStyle(
-                  fontFamily: FnDs.font,
-                  fontSize: FnDs.fontS,
-                  fontWeight: FontWeight.w700,
-                  color: FnDs.title,
+              if (lines.isNotEmpty)
+                Text(
+                  '$_filled개 품목 · ${CostCalc.won(_sum)}',
+                  style: const TextStyle(
+                    fontFamily: FnDs.font,
+                    fontSize: FnDs.fontS,
+                    fontWeight: FontWeight.w700,
+                    color: FnDs.title,
+                  ),
                 ),
-              ),
             ],
           ),
-          if (_filled == 0) ...[
+          if (lines.isEmpty) ...[
             const SizedBox(height: FnDs.gapXs),
             Text(emptyHint, style: FnDs.tsSub),
           ],
-          const SizedBox(height: FnDs.gapM),
           for (var i = 0; i < lines.length; i++) ...[
+            const SizedBox(height: FnDs.gapM),
             if (i > 0) ...[
-              const SizedBox(height: FnDs.gapM),
               const Divider(height: 1, thickness: 1, color: FnDs.hair),
               const SizedBox(height: FnDs.gapM),
             ],
             _CostItemRow(
+              key: ObjectKey(lines[i]),
               item: lines[i],
               book: book,
-              // 줄이 하나뿐이면 지우지 못하게 한다. 전부 사라지면
-              // 무엇을 해야 할지 알 수 없는 빈 카드가 된다.
-              onRemove: lines.length > 1 ? () => onRemove(i) : null,
+              hint: hint,
+              onRemove: () => onRemove(i),
               onChanged: onChanged,
             ),
           ],
@@ -4053,16 +4296,16 @@ class _CostLinesCard extends StatelessWidget {
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onAdd,
-            child: const SizedBox(
+            child: SizedBox(
               height: 32,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.add_rounded, size: 16, color: FnDs.coral),
-                  SizedBox(width: 4),
+                  const Icon(Icons.add_rounded, size: 16, color: FnDs.coral),
+                  const SizedBox(width: 4),
                   Text(
-                    '항목 추가',
-                    style: TextStyle(
+                    addLabel,
+                    style: const TextStyle(
                       fontFamily: FnDs.font,
                       fontSize: FnDs.fontS,
                       fontWeight: FontWeight.w700,
@@ -4079,11 +4322,98 @@ class _CostLinesCard extends StatelessWidget {
   }
 }
 
-/// 품목 한 줄 — 이름·금액 / 1단 설명 / 사용 개수. (#213)
+/// 줄 안에서 바로 고르는 작은 알약. (#214)
+class _AskChip extends StatelessWidget {
+  const _AskChip({required this.label, required this.onTap, this.on = false});
+
+  final String label;
+  final VoidCallback onTap;
+  final bool on;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: on ? FnDs.coral : FnDs.coralFaint,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontFamily: FnDs.font,
+            fontSize: FnDs.fontXs,
+            fontWeight: FontWeight.w700,
+            color: on ? FnDs.onCoral : FnDs.coral,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 숫자 한 칸. 테두리는 **한 겹**이다. (#214)
+class _NumBox extends StatelessWidget {
+  const _NumBox({required this.controller, required this.width});
+
+  final TextEditingController controller;
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: width,
+      height: 38,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: FnDs.card,
+          borderRadius: BorderRadius.circular(FnDs.inputRadius),
+          border: Border.all(color: FnDs.line, width: FnDs.inputBorderW),
+        ),
+        child: Center(
+          child: TextField(
+            controller: controller,
+            maxLines: 1,
+            textAlign: TextAlign.right,
+            keyboardType: TextInputType.number,
+            cursorColor: FnDs.coral,
+            style: const TextStyle(
+              fontFamily: FnDs.font,
+              fontSize: FnDs.inputFont,
+              fontWeight: FontWeight.w700,
+              color: FnDs.title,
+            ),
+            decoration: const InputDecoration(
+              isDense: true,
+              border: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              contentPadding: EdgeInsets.zero,
+              hintText: '0',
+              hintStyle: TextStyle(
+                fontFamily: FnDs.font,
+                fontSize: FnDs.inputFont,
+                color: FnDs.inputHint,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 품목 한 줄. (#213 · #214)
 class _CostItemRow extends StatefulWidget {
   const _CostItemRow({
+    super.key,
     required this.item,
     required this.book,
+    required this.hint,
     required this.onRemove,
     required this.onChanged,
   });
@@ -4091,8 +4421,10 @@ class _CostItemRow extends StatefulWidget {
   final _CostItem item;
   final PriceBook book;
 
-  /// null 이면 지우기 버튼을 감춘다.
-  final VoidCallback? onRemove;
+  /// 검색 칸 예시 문구.
+  final String hint;
+
+  final VoidCallback onRemove;
   final VoidCallback onChanged;
 
   @override
@@ -4125,25 +4457,56 @@ class _CostItemRowState extends State<_CostItemRow> {
     if (mounted) setState(() => _open = widget.item.nameFocus.hasFocus);
   }
 
-  /// 자동완성에서 골랐다 — 1단 가격은 영수증 최근 단가, 대수는 기억한 값.
+  /// 자동완성에서 골랐다 — 가격은 영수증 최근 단가, 단위·개수는 기억한 값.
   void _pick(PriceBookEntry e) {
     final l = widget.item;
     l.name.text = e.name;
-    l.bunchPrice = e.unitPrice;
-    l.unit = e.unit;
+    l.price.text = CostCalc.comma(e.unitPrice);
+    // 영수증에 단위가 적혀 있으면 그대로 골라 둔다.
+    l.unit = _CostUnit.parse(e.unit) ??
+        _CostUnit.parse(FnCostStore.instance.unitOf(e.name)) ??
+        (l.isFlower ? _CostUnit.bunch : null);
     final per = FnCostStore.instance.perUnitOf(e.name);
-    l.perUnit = per ?? 1;
+    l.perUnit = per ?? 0;
     l.perKnown = per != null;
     l.nameFocus.unfocus();
     setState(() => _open = false);
     widget.onChanged();
   }
 
-  /// ✎ — 1단 가격과 1단 대수를 고친다.
-  Future<void> _edit() async {
+  void _setUnit(_CostUnit u) {
     final l = widget.item;
-    final price = TextEditingController(text: CostCalc.comma(l.bunchPrice));
-    final per = TextEditingController(text: CostCalc.comma(l.perUnit));
+    setState(() {
+      l.unit = u;
+      // 쪼개지 않는 단위(장·개)는 더 물어볼 것이 없다.
+      if (!u.splits) {
+        l.perUnit = 1;
+        l.perKnown = true;
+      } else {
+        l.perKnown = false;
+        l.perUnit = 0;
+      }
+    });
+    unawaited(FnCostStore.instance.rememberUnit(l.name.text, u.name));
+    widget.onChanged();
+  }
+
+  void _setPer(double v) {
+    if (v <= 0) return;
+    final l = widget.item;
+    setState(() {
+      l.perUnit = v;
+      l.perKnown = true;
+    });
+    unawaited(FnCostStore.instance.rememberPerUnit(l.name.text, v));
+    widget.onChanged();
+  }
+
+  /// `직접` · ✎ — 묶음 개수를 숫자로 적는다.
+  Future<void> _askPer() async {
+    final l = widget.item;
+    final per = TextEditingController(
+        text: l.perUnit > 0 ? CostCalc.comma(l.perUnit) : '');
 
     await showModalBottomSheet<void>(
       context: context,
@@ -4164,27 +4527,41 @@ class _CostItemRowState extends State<_CostItemRow> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              l.name.text.trim().isEmpty ? '품목 기준' : l.name.text.trim(),
+              l.name.text.trim().isEmpty ? '묶음 기준' : l.name.text.trim(),
               style: FnDs.tsSection,
             ),
             const SizedBox(height: FnDs.gapM),
-            FnNamedField(
-              label: '1${l.bigUnit} 가격',
-              controller: price,
-              hint: '0',
-              numeric: true,
-              suffix: '원',
+            // 어떻게 사는지도 여기서 바꿀 수 있다.
+            const Text('어떻게 사나요?', style: FnDs.tsSub),
+            const SizedBox(height: 6),
+            StatefulBuilder(
+              builder: (_, setSheet) => Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final u in _CostUnit.values)
+                    _AskChip(
+                      label: u.big,
+                      on: l.unit == u,
+                      onTap: () {
+                        setSheet(() => l.unit = u);
+                        setState(() {});
+                      },
+                    ),
+                ],
+              ),
             ),
             const SizedBox(height: FnDs.gapS),
-            FnNamedField(
-              label: '1${l.bigUnit}에 몇 ${l.subUnit}',
-              controller: per,
-              hint: '1',
-              numeric: true,
-              suffix: l.subUnit,
-            ),
+            if (l.u.splits)
+              FnNamedField(
+                label: l.u.ask,
+                controller: per,
+                hint: '0',
+                numeric: true,
+                suffix: l.u.sub,
+              ),
             const SizedBox(height: FnDs.gapXs),
-            Text(
+            const Text(
               '한 번 넣어 두면 다음에 같은 품목을 고를 때 자동으로 들어가요.',
               style: FnDs.tsSub,
             ),
@@ -4198,34 +4575,22 @@ class _CostItemRowState extends State<_CostItemRow> {
       ),
     );
 
-    final newPrice = fnNum(price.text);
-    final newPer = fnNum(per.text);
-    price.dispose();
+    final v = fnNum(per.text);
     per.dispose();
     if (!mounted) return;
 
-    setState(() {
-      l.bunchPrice = newPrice;
-      if (newPer > 0) {
-        l.perUnit = newPer;
+    if (!l.u.splits) {
+      setState(() {
+        l.perUnit = 1;
         l.perKnown = true;
-      }
-    });
-    if (newPer > 0) {
-      unawaited(
-          FnCostStore.instance.rememberPerUnit(l.name.text, newPer));
+      });
+    } else if (v > 0) {
+      _setPer(v);
+    } else {
+      setState(() {});
     }
+    unawaited(FnCostStore.instance.rememberUnit(l.name.text, l.u.name));
     widget.onChanged();
-  }
-
-  /// 둘째 줄. 1단 대수가 1이면 짧게 적는다.
-  String get _basisText {
-    final l = widget.item;
-    final bunch = CostCalc.won(l.bunchPrice);
-    if (l.perKnown && l.perUnit == 1) return '1${l.bigUnit} $bunch';
-    return '1${l.bigUnit} $bunch · 1${l.bigUnit} '
-        '${CostCalc.comma(l.perUnit)}${l.subUnit} · '
-        '1${l.subUnit} ${CostCalc.won(l.each)}';
   }
 
   @override
@@ -4252,14 +4617,14 @@ class _CostItemRowState extends State<_CostItemRow> {
                   fontWeight: FontWeight.w700,
                   color: FnDs.title,
                 ),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   isDense: true,
                   border: InputBorder.none,
                   focusedBorder: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   contentPadding: EdgeInsets.zero,
-                  hintText: '예) 장미(레드)',
-                  hintStyle: TextStyle(
+                  hintText: widget.hint,
+                  hintStyle: const TextStyle(
                     fontFamily: FnDs.font,
                     fontSize: FnDs.fontM,
                     fontWeight: FontWeight.w400,
@@ -4269,28 +4634,27 @@ class _CostItemRowState extends State<_CostItemRow> {
               ),
             ),
             const SizedBox(width: FnDs.gapXs),
-            Text(
-              CostCalc.won(l.amount),
-              style: const TextStyle(
-                fontFamily: FnDs.font,
-                fontSize: FnDs.fontM,
-                fontWeight: FontWeight.w800,
-                color: FnDs.title,
-              ),
-            ),
-            if (widget.onRemove != null) ...[
-              const SizedBox(width: 4),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onRemove,
-                child: const SizedBox(
-                  height: 28,
-                  width: 26,
-                  child: Icon(Icons.remove_circle_outline_rounded,
-                      size: 18, color: FnDs.sub),
+            if (l.ready)
+              Text(
+                CostCalc.won(l.amount),
+                style: const TextStyle(
+                  fontFamily: FnDs.font,
+                  fontSize: FnDs.fontM,
+                  fontWeight: FontWeight.w800,
+                  color: FnDs.title,
                 ),
               ),
-            ],
+            const SizedBox(width: 4),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onRemove,
+              child: const SizedBox(
+                height: 28,
+                width: 26,
+                child: Icon(Icons.remove_circle_outline_rounded,
+                    size: 18, color: FnDs.sub),
+              ),
+            ),
           ],
         ),
         // 자동완성. 적은 글자가 들어간 **내 영수증 품목**만 나온다.
@@ -4333,122 +4697,163 @@ class _CostItemRowState extends State<_CostItemRow> {
             ),
           ),
         ],
-        const SizedBox(height: 4),
-        // ② 1단 가격 · 1단 대수 · 1대 값 ✎
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => unawaited(_edit()),
-          child: Row(
+        const SizedBox(height: FnDs.gapXs),
+
+        // ② 부자재인데 어떻게 사는지 아직 못 골랐다 — 줄 안에서 여쭙는다.
+        if (l.needsUnit) ...[
+          const Text(
+            '어떻게 사나요?',
+            style: TextStyle(
+              fontFamily: FnDs.font,
+              fontSize: FnDs.fontS,
+              fontWeight: FontWeight.w700,
+              color: FnDs.title,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
             children: [
-              Flexible(
-                child: Text(
-                  _basisText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: FnDs.tsSub,
-                ),
-              ),
-              const SizedBox(width: 4),
-              const Icon(Icons.edit_outlined, size: 13, color: FnDs.sub),
-              if (!l.perKnown) ...[
-                const SizedBox(width: 6),
+              for (final u in [
+                _CostUnit.roll,
+                _CostUnit.box,
+                _CostUnit.sheet,
+                _CostUnit.piece,
+              ])
+                _AskChip(label: u.big, onTap: () => _setUnit(u)),
+            ],
+          ),
+        ] else ...[
+          // ③ 묶음 가격 — 줄 안에서 바로 고친다.
+          Row(
+            children: [
+              Text('1${l.bigUnit}', style: FnDs.tsSub),
+              const SizedBox(width: 6),
+              _NumBox(controller: l.price, width: 104),
+              const SizedBox(width: 6),
+              const Text('원', style: FnDs.tsSub),
+              if (l.u.splits && l.perKnown) ...[
+                const SizedBox(width: FnDs.gapXs),
                 Flexible(
-                  child: Text(
-                    '몇 ${l.subUnit}인지 넣어주세요',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontFamily: FnDs.font,
-                      fontSize: FnDs.fontXs,
-                      fontWeight: FontWeight.w700,
-                      color: FnDs.coral,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => unawaited(_askPer()),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            '· ${CostCalc.comma(l.perUnit)}${l.u.sub}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: FnDs.tsSub,
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        const Icon(Icons.edit_outlined,
+                            size: 13, color: FnDs.sub),
+                      ],
                     ),
                   ),
                 ),
               ],
             ],
           ),
-        ),
-        const SizedBox(height: FnDs.gapXs),
-        // ③ 사용 [ 15 ]대 — 입력 칸은 이것 하나뿐이다.
-        Row(
-          children: [
-            const Text('사용', style: FnDs.tsSub),
-            const SizedBox(width: FnDs.gapXs),
-            SizedBox(
-              width: 86,
-              height: 38,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                decoration: BoxDecoration(
-                  color: FnDs.card,
-                  borderRadius: BorderRadius.circular(FnDs.inputRadius),
-                  border:
-                      Border.all(color: FnDs.line, width: FnDs.inputBorderW),
-                ),
-                child: Center(
-                  child: TextField(
-                    controller: l.use,
-                    maxLines: 1,
-                    textAlign: TextAlign.right,
-                    keyboardType: TextInputType.number,
-                    cursorColor: FnDs.coral,
-                    style: const TextStyle(
-                      fontFamily: FnDs.font,
-                      fontSize: FnDs.inputFont,
-                      fontWeight: FontWeight.w700,
-                      color: FnDs.title,
-                    ),
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      border: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      contentPadding: EdgeInsets.zero,
-                      hintText: '0',
-                      hintStyle: TextStyle(
-                        fontFamily: FnDs.font,
-                        fontSize: FnDs.inputFont,
-                        color: FnDs.inputHint,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
+
+          // ④ 묶음 개수를 아직 모른다 — 줄 안에서 바로 여쭙는다.
+          if (l.needsPer) ...[
+            const SizedBox(height: FnDs.gapXs),
             Text(
-              l.subUnit,
+              l.u.ask,
               style: const TextStyle(
                 fontFamily: FnDs.font,
                 fontSize: FnDs.fontS,
-                fontWeight: FontWeight.w600,
-                color: FnDs.body,
+                fontWeight: FontWeight.w700,
+                color: FnDs.title,
               ),
             ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final n in const [5.0, 10.0, 20.0])
+                  _AskChip(
+                    label: '${n.toInt()}${l.u.sub}',
+                    onTap: () => _setPer(n),
+                  ),
+                _AskChip(label: '직접', onTap: () => unawaited(_askPer())),
+              ],
+            ),
+          ] else ...[
+            // ⑤ 사용 개수
+            const SizedBox(height: FnDs.gapXs),
+            Row(
+              children: [
+                const Text('사용', style: FnDs.tsSub),
+                const SizedBox(width: FnDs.gapXs),
+                _NumBox(controller: l.use, width: 80),
+                const SizedBox(width: 6),
+                Text(
+                  l.countUnit,
+                  style: const TextStyle(
+                    fontFamily: FnDs.font,
+                    fontSize: FnDs.fontS,
+                    fontWeight: FontWeight.w600,
+                    color: FnDs.body,
+                  ),
+                ),
+              ],
+            ),
           ],
-        ),
+        ],
+
+        // 아직 셀 수 없는 줄은 왜 0 인지 적어 둔다.
+        if (!l.ready) ...[
+          const SizedBox(height: 6),
+          Text(
+            l.needsUnit ? '어떻게 사는지 골라주세요' : '몇 ${l.u.sub}인지 골라주세요',
+            style: const TextStyle(
+              fontFamily: FnDs.font,
+              fontSize: FnDs.fontXs,
+              fontWeight: FontWeight.w700,
+              color: FnDs.coral,
+            ),
+          ),
+        ],
       ],
     );
   }
 }
 
-/// 제작 시간 · 로스율 · 판매 배수.
+/// 로스 · 제작 시간 · 판매 배수. (#214 쉬운 질문으로)
 class _CostExtraCard extends StatelessWidget {
   const _CostExtraCard({
     required this.minutes,
-    required this.loss,
+    required this.minPick,
+    required this.onMinPick,
+    required this.minuteValue,
+    required this.lossPick,
+    required this.onLossPick,
     required this.mult,
     required this.onMult,
   });
 
   final TextEditingController minutes;
-  final TextEditingController loss;
+  final int minPick;
+  final ValueChanged<int> onMinPick;
+  final double minuteValue;
+  final int lossPick;
+  final ValueChanged<int> onLossPick;
   final int mult;
   final ValueChanged<int> onMult;
 
   @override
   Widget build(BuildContext context) {
+    final wage = GuideCostDsScreen.hourlyWage;
+    final labor = wage * minuteValue / 60;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(FnDs.cardPad),
@@ -4456,36 +4861,78 @@ class _CostExtraCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          // ── 로스 ──────────────────────────────────────────
+          const Text(
+            '꽃 10대 사면 몇 대쯤 버리세요?',
+            style: TextStyle(
+              fontFamily: FnDs.font,
+              fontSize: FnDs.fontS,
+              fontWeight: FontWeight.w700,
+              color: FnDs.title,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
             children: [
-              Expanded(
-                child: FnNamedField(
-                  label: '제작 시간',
-                  controller: minutes,
-                  hint: '0',
-                  numeric: true,
-                  suffix: '분',
+              for (var i = 0; i < _lossChoices.length; i++)
+                _AskChip(
+                  label: _lossChoices[i].$1,
+                  on: i == lossPick,
+                  onTap: () => onLossPick(i),
                 ),
-              ),
-              const SizedBox(width: FnDs.gapS),
-              Expanded(
-                child: FnNamedField(
-                  label: '로스율',
-                  controller: loss,
-                  hint: '0',
-                  numeric: true,
-                  suffix: '%',
-                ),
-              ),
             ],
           ),
-          const SizedBox(height: FnDs.gapXs),
+          const SizedBox(height: 6),
           Text(
-            '시급 ${CostCalc.won(GuideCostDsScreen.hourlyWage)} '
-            '(2026 최저임금) 기준 · 로스율은 꽃에만 매겨요.',
+            '로스율 ${_lossChoices[lossPick].$2.toInt()}% · 꽃마다 금액 기준으로 적용',
             style: FnDs.tsSub,
           ),
           const SizedBox(height: FnDs.gapM),
+
+          // ── 제작 시간 ─────────────────────────────────────
+          const Text(
+            '제작 시간',
+            style: TextStyle(
+              fontFamily: FnDs.font,
+              fontSize: FnDs.fontS,
+              fontWeight: FontWeight.w700,
+              color: FnDs.title,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (var i = 0; i < _minuteChoices.length; i++)
+                _AskChip(
+                  label: _minuteChoices[i].$1,
+                  on: i == minPick,
+                  onTap: () => onMinPick(i),
+                ),
+              _AskChip(
+                label: '직접',
+                on: minPick < 0,
+                onTap: () => onMinPick(-1),
+              ),
+              if (minPick < 0) ...[
+                _NumBox(controller: minutes, width: 76),
+                const Text('분', style: FnDs.tsSub),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '시급 ${CostCalc.won(wage)} × ${minuteValue.round()}분 '
+            '= ${CostCalc.won(labor)}',
+            style: FnDs.tsSub,
+          ),
+          const SizedBox(height: FnDs.gapM),
+
+          // ── 판매 배수 ─────────────────────────────────────
           const Text('판매 배수', style: FnDs.tsSub),
           const SizedBox(height: 6),
           Row(
@@ -4514,7 +4961,7 @@ class _CostExtraCard extends StatelessWidget {
 
 /// 원가 구성 — 네 줄 + 총원가.
 class _CostBreakdownCard extends StatelessWidget {
-  const _CostBreakdownCard({required this.out});
+  const _CostBreakdownCard({super.key, required this.out});
 
   final _CostOut out;
 
