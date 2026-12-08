@@ -10,7 +10,6 @@ import '../../design/fn_tokens.dart';
 import '../../design/fn_feedback.dart';
 import '../../design/fn_shell.dart';
 import '../../design/fn_tab_intent.dart';
-import '../../design/fn_sheet.dart';
 import '../../design/fn_card.dart';
 import '../../design/fn_charts_ds.dart';
 import '../../providers/receipt_provider.dart';
@@ -1898,8 +1897,8 @@ class GuideDsScreen extends StatelessWidget {
           ),
           _GuideRow(
             icon: Icons.calendar_month_outlined,
-            title: '시즌 매입 비교',
-            question: '작년 이맘때보다 많이 샀을까?',
+            title: '월별 매입',
+            question: '이번 달, 지난달보다 많이 썼을까?',
             page: 'season',
           ),
         ]
@@ -2616,35 +2615,42 @@ class _GuideMenuCard extends StatelessWidget {
   }
 }
 
-/// 시즌 매입 비교 — 사장님 시안 1:1.
+/// 월별 매입 — 달마다 얼마 썼는지 본다. (#220)
 ///
-/// ## 배치 (시안 순서)
+/// ## 배치
 ///
 /// ```
-///   [←] 시즌 매입 비교
-///   기간을 설정하면 올해 매입을 전년 동기 또는
-///   올해 월평균과 비교할 수 있어요.
-///   ┌ 시작 월 [1월]   종료 월 [7월]              ┐  _SeasonFilterCard
-///   └ (전년 동기) (올해 월평균)                   ┘
-///   ┌ 선택 기간 매입 / [전년 대비 +7.5%]         ┐  _SeasonTotalCard
-///   │ 27,890,000원                               │
-///   └ 전년 동기            25,940,000원          ┘
-///   ┌ 기간 비교 — 묶음 막대 7쌍                   ┐  _SeasonBarsCard
-///   ┌ 품목군별 증감 — 4줄                         ┐  _SeasonItemsCard
-///   ┌ 성수기 지도 — 7칸 진하기                    ┐  _SeasonHeatCard
-///   ┌ 월별 매입 추이 — 실선/점선                  ┐  _SeasonTrendCard
-///   ┌ 2026년 1~7월 / 전년 동기 / 증감             ┐  _SeasonSumCard
-///   ┌ 데이터 분석                                 ┐  _SeasonNoteCard
+///   [←] 월별 매입
+///   ┌  ‹      3월 매입      ›                     ┐ _MonthPickCard
+///   │          54,000원                           │
+///   └  2월보다 18,000원 많아요                    ┘
+///   ┌ 올해 월별 매입 — 단위: 만 원                ┐ _MonthBarsCard
+///   │ ▇ ▇ ▇ ▇ ▇ … (누르면 그 달)                  │
+///   ┌ 3월 품목군별 매입                           ┐ _MonthGroupCard
+///   ┌ 3월에 많이 산 꽃                            ┐ _MonthTopCard
+///   앱에 찍은 영수증 기준이에요
 /// ```
+///
+/// ## 왜 이렇게 바꿨나 (#220)
+///
+/// 🔴 전에는 **시즌 매입 비교**였다. 시작 월·종료 월을 고르고 전년
+///    동기나 올해 월평균과 견주는 화면이었는데, 정작 작년 기록이 없는
+///    분께는 "월 평균 대비 −8%" 처럼 **자기 자신과 비교한 숫자**만 보였다.
+///    평균이 합계보다 크게 보이는 일까지 있었다.
+///
+/// 🔴 그래서 지금 가진 자료로 **틀릴 수 없는 것**만 보여 드린다 —
+///    달마다 쓴 돈, 그 달의 품목군, 그 달에 많이 산 꽃. 작년 기록이
+///    쌓이면 같은 화면에 작년 막대와 비교 문구가 **저절로** 붙는다.
+///
+/// 🔴 품목 분류는 `MonthlyInsight.groupOf`, 같은 꽃 묶기는
+///    `fnPriceKey`(= `fnItemTrends` 와 같은 방식)를 그대로 쓴다. 화면마다
+///    다른 기준으로 세면 숫자가 서로 어긋난다.
 
 // ── 증감 표시 (#200) ─────────────────────────────────────────
 //
 // 🔴 사장님 지시(2026-12-01) — **금액을 크게, 퍼센트는 옆에 작게.**
 //    "+195만 원 (+7.5%)" 꼴이다. 퍼센트만 있으면 얼마가 움직였는지
 //    감이 안 오고, 전달이 거의 0원이면 비율이 수천 %로 튄다.
-//
-// 🔴 나중에 추이 화면(TrendDsScreen)에서도 같은 함수를 쓴다.
-//    (이번에는 그 화면을 건드리지 않았다 — 붙일 때 이 함수만 부르면 된다)
 
 /// 돈을 짧게. 1만 원 이상은 **만 원 단위 반올림**, 미만은 원 단위.
 ///
@@ -2677,176 +2683,196 @@ String fnDelta(double diff, double base) {
   return '$money ($sign${pct.abs().toStringAsFixed(1)}%)';
 }
 
-/// 시즌 매입 비교 화면이 쓰는 모든 수치.
+/// 월별 매입 화면이 쓰는 모든 수치. (#220)
 ///
-/// 🔴 **전부 사장님이 찍은 영수증으로 센다.** 예시값은 한 줄도 쓰지 않는다.
-///    셀 수 없는 항목(작년 자료가 없는 비교 등)은 아예 내보내지 않는다.
-class _SeasonData {
-  const _SeasonData({
+/// 🔴 **전부 사장님이 찍은 영수증으로 센다.** 예시값은 한 줄도 쓰지
+///    않는다. 셀 수 없는 항목(작년 자료가 없는 비교 등)은 아예 내보내지
+///    않는다 — 0원으로 적으면 "해 봤는데 0" 처럼 보여 거짓이 된다.
+///
+/// 🔴 달 금액은 **그 달 영수증 `totalAmount` 의 단순 합계**다.
+///    1~12월을 더하면 그해 전체 합계와 정확히 같다. 평균을 섞지 않는다.
+@immutable
+class _MonthData {
+  const _MonthData({
     required this.year,
-    required this.labels,
+    required this.month,
+    required this.lastMonth,
     required this.cur,
-    required this.base,
-    required this.hasPrev,
-    required this.basis,
+    required this.prev,
+    required this.hasPrevYear,
     required this.groups,
+    required this.tops,
   });
 
-  /// 기준 해(올해).
+  /// 기준 해.
   final int year;
 
-  /// 선택한 달 이름들. '1월' …
-  final List<String> labels;
+  /// 지금 고른 달 (1~12).
+  final int month;
 
-  /// 그 달의 올해 매입액.
+  /// 고를 수 있는 마지막 달. 올해면 이번 달.
+  final int lastMonth;
+
+  /// 올해 1~12월 매입액. 자리는 12칸으로 늘 고정이다.
   final List<double> cur;
 
-  /// 비교 기준값. 전년 동기면 작년 같은 달, 월 평균이면 모든 달이 같은 값.
-  final List<double> base;
+  /// 작년 1~12월 매입액.
+  final List<double> prev;
 
-  /// 작년 자료가 한 달이라도 있는가. 없으면 전년 비교를 숨긴다.
-  final bool hasPrev;
+  /// 작년 기록이 한 달이라도 있는가. 없으면 회색 막대·범례를 숨긴다.
+  final bool hasPrevYear;
 
-  /// 0 = 전년 동기, 1 = 올해 월 평균.
-  final int basis;
-
-  /// 품목군별 (이름, 올해 금액, 작년 같은 기간 금액). 금액 큰 순.
+  /// 고른 달의 품목군별 (이름, 올해 금액, 작년 같은 달 금액). 금액 큰 순.
   final List<(String, double, double)> groups;
 
-  double get total => cur.fold<double>(0, (s, v) => s + v);
-  double get baseTotal => base.fold<double>(0, (s, v) => s + v);
-  double get diff => total - baseTotal;
+  /// 고른 달에 많이 산 절화 (이름, 수량, 단위, 금액). 금액 큰 순 최대 3개.
+  final List<(String, double, String, double)> tops;
 
-  /// 선택 기간에 영수증이 한 장도 없는가.
-  bool get isEmpty => total <= 0;
+  /// 고른 달 매입액.
+  double get amount => cur[month - 1];
 
-  /// 전년 비교를 보여 줄 수 있는가. (월 평균 모드는 늘 보여 준다)
-  bool get canCompare => basis == 1 || hasPrev;
+  /// 지난달 매입액. 1월이면 null(작년 12월까지 거슬러 가지 않는다).
+  double? get lastAmount => month <= 1 ? null : cur[month - 2];
 
-  String get basisLabel => basis == 1 ? '올해 월 평균' : '전년 동기';
-
-  /// 배지 문구. 비교할 수 없으면 null.
-  String? get badge {
-    if (!canCompare || baseTotal <= 0) return null;
-    final head = basis == 1 ? '월 평균 대비' : '전년 대비';
-    return '$head ${fnDelta(diff, baseTotal)}';
+  /// 작년 같은 달 매입액. 기록이 없으면 null.
+  double? get prevYearAmount {
+    final v = prev[month - 1];
+    return v > 0 ? v : null;
   }
 
-  static _SeasonData from(
-    List<ReceiptModel> rs,
-    int year,
-    int fromM,
-    int toM,
-    int basis,
-  ) {
-    final labels = <String>[];
-    final cur = <double>[];
-    final prev = <double>[];
-    for (var m = fromM; m <= toM; m++) {
-      labels.add('$m월');
-      var a = 0.0, b = 0.0;
-      for (final r in rs) {
-        if (r.date.month != m) continue;
-        if (r.date.year == year) a += r.totalAmount;
-        if (r.date.year == year - 1) b += r.totalAmount;
-      }
-      cur.add(a);
-      prev.add(b);
-    }
-    final hasPrev = prev.any((v) => v > 0);
+  bool get canGoBack => month > 1;
+  bool get canGoNext => month < lastMonth;
 
-    // 올해 **영수증이 있는 달**들의 한 달 평균. 빈 달은 평균을 떨어뜨리지
-    // 않도록 세지 않는다(1월에 시작하신 분이 불리해진다).
-    final byMonth = <int, double>{};
+  /// 올해 영수증이 한 장도 없는가.
+  bool get isEmpty => cur.every((v) => v <= 0);
+
+  /// `2월보다 18,000원 많아요` — 퍼센트는 넣지 않는다(사장님 지시).
+  ///
+  /// 🔴 지난달 기록이 아예 없으면 0원과 견주지 않는다. "지난달보다
+  ///    54,000원 많아요" 는 틀린 말이다 — 안 쓴 게 아니라 **기록이 없다.**
+  String get lastMonthLine {
+    final last = lastAmount;
+    if (last == null || last <= 0) return '지난달 기록이 없어요';
+    return '${month - 1}월보다 ${_gap(amount - last)}';
+  }
+
+  /// `작년 3월보다 ○ 많아요`. 작년 기록이 없으면 null.
+  String? get prevYearLine {
+    final was = prevYearAmount;
+    if (was == null) return null;
+    return '작년 $month월보다 ${_gap(amount - was)}';
+  }
+
+  /// 차이를 말로. 금액만 적고 퍼센트는 쓰지 않는다.
+  static String _gap(double diff) {
+    if (diff.abs() < 1) return '같아요';
+    return '${fnMoneyShort(diff)} ${diff > 0 ? '많아요' : '적어요'}';
+  }
+
+  static _MonthData from(List<ReceiptModel> rs, int year, int month) {
+    // ── 달마다 합계. 그 달 영수증 totalAmount 를 그냥 더한다 ──
+    final cur = List<double>.filled(12, 0);
+    final prev = List<double>.filled(12, 0);
     for (final r in rs) {
-      if (r.date.year != year) continue;
-      byMonth[r.date.month] = (byMonth[r.date.month] ?? 0) + r.totalAmount;
+      final i = r.date.month - 1;
+      if (i < 0 || i > 11) continue;
+      if (r.date.year == year) cur[i] += r.totalAmount;
+      if (r.date.year == year - 1) prev[i] += r.totalAmount;
     }
-    final used = byMonth.values.where((v) => v > 0).toList();
-    final avg = used.isEmpty
-        ? 0.0
-        : used.fold<double>(0, (s, v) => s + v) / used.length;
 
-    final base = basis == 1
-        ? List<double>.filled(labels.length, avg)
-        : prev;
+    // ── 고른 달의 품목군 ──
+    // 분류는 `MonthlyInsight.groupOf` 를 **그대로** 쓴다. 홈 품목 비중
+    // 카드와 같은 기준이어야 숫자가 어긋나지 않는다.
+    final gNow = <String, double>{};
+    final gOld = <String, double>{};
+    // ── 고른 달에 많이 산 절화 ──
+    // 같은 꽃 묶기는 `fnPriceKey` — `fnItemTrends` 와 같은 방식이다.
+    final topName = <String, String>{};
+    final topQty = <String, double>{};
+    final topUnit = <String, String>{};
+    final topAmt = <String, double>{};
 
-    // 품목군별 — 분류는 `MonthlyInsight.groupOf` 를 **그대로** 쓴다.
-    // 홈 품목 비중 카드와 같은 기준이어야 숫자가 어긋나지 않는다.
-    final now = <String, double>{};
-    final old = <String, double>{};
     for (final r in rs) {
-      if (r.date.month < fromM || r.date.month > toM) continue;
+      if (r.date.month != month) continue;
       final isNow = r.date.year == year;
       final isOld = r.date.year == year - 1;
       if (!isNow && !isOld) continue;
       for (final it in r.items) {
-        final g = MonthlyInsight.groupOf(it.name).label;
+        final group = MonthlyInsight.groupOf(it.name);
         final amt = it.quantity * it.unitPrice;
         if (isNow) {
-          now[g] = (now[g] ?? 0) + amt;
+          gNow[group.label] = (gNow[group.label] ?? 0) + amt;
         } else {
-          old[g] = (old[g] ?? 0) + amt;
+          gOld[group.label] = (gOld[group.label] ?? 0) + amt;
         }
+        // 많이 산 꽃은 **올해 절화만** 센다.
+        if (!isNow || group != ItemGroup.cutFlower) continue;
+        final k = fnPriceKey(it.name);
+        if (k.isEmpty) continue;
+        topName[k] ??= it.name;
+        topQty[k] = (topQty[k] ?? 0) + it.quantity;
+        topAmt[k] = (topAmt[k] ?? 0) + amt;
+        // 단위는 영수증에 적힌 그대로. 비어 있으면 뒤에 오는 값으로 채운다.
+        final u = it.unit.trim();
+        if (u.isNotEmpty) topUnit[k] ??= u;
       }
     }
+
     final groups = <(String, double, double)>[
-      for (final e in now.entries)
-        if (e.value > 0) (e.key, e.value, old[e.key] ?? 0),
+      for (final e in gNow.entries)
+        if (e.value > 0) (e.key, e.value, gOld[e.key] ?? 0),
     ]..sort((a, b) => b.$2.compareTo(a.$2));
 
-    return _SeasonData(
+    final tops = <(String, double, String, double)>[
+      for (final k in topAmt.keys)
+        if ((topAmt[k] ?? 0) > 0)
+          (topName[k]!, topQty[k] ?? 0, topUnit[k] ?? '', topAmt[k]!),
+    ]..sort((a, b) => b.$4.compareTo(a.$4));
+
+    return _MonthData(
       year: year,
-      labels: labels,
+      month: month,
+      lastMonth: _lastMonthOf(rs, year),
       cur: cur,
-      base: base,
-      hasPrev: hasPrev,
-      basis: basis,
+      prev: prev,
+      hasPrevYear: prev.any((v) => v > 0),
       groups: groups,
+      tops: tops.length > 3 ? tops.sublist(0, 3) : tops,
     );
+  }
+
+  /// 고를 수 있는 마지막 달.
+  ///
+  /// 🔴 올해를 보고 있으면 **이번 달**까지다. 아직 오지 않은 달을
+  ///    0원으로 보여 드리면 "매입이 끊겼나" 하신다. 지난해 장부를 보는
+  ///    중이면 12월까지 연다.
+  static int _lastMonthOf(List<ReceiptModel> rs, int year) {
+    final now = DateTime.now();
+    return year >= now.year ? now.month : 12;
   }
 }
 
-///
-/// 🔴 여기 숫자는 전부 **예시값**이다. 사장님 지시: "데이터는 예시값으로
-///    채우고, 실제 기능은 만들지 마." 붙일 자리는 `docs/TODO_기능연결.md`.
-///
-/// 🔴 시작/종료 월과 비교 기준 두 가지는 **눌리기는 한다.** 누르면 화면이
-///    바뀌지만 숫자는 그대로다. 아예 안 눌리면 고장으로 보이고, 숫자까지
-///    바뀌면 거짓말이 된다. 그래서 고른 값만 표시하고 안내를 띄운다.
 class GuideSeasonDsScreen extends StatefulWidget {
   const GuideSeasonDsScreen({super.key});
 
-  /// 🔴 예시값은 전부 지웠다. (#200)
+  /// 🔴 예시값은 한 줄도 쓰지 않는다. (#200 · #220)
   ///
-  ///    예전에는 `total = '27,890,000원'` 같은 고정 숫자를 박아
-  ///    두었다. 사장님이 자기 가게 매입으로 오해하셔서 예산을 잡으시면
-  ///    큰일이 난다. 이제 모든 숫자를 [_SeasonData] 가 **직접 찍으신
-  ///    영수증으로** 셀다.
+  ///    예전에는 `total = '27,890,000원'` 같은 고정 숫자를 박아 두었다.
+  ///    사장님이 자기 가게 매입으로 오해하셔서 예산을 잡으시면 큰일이
+  ///    난다. 이제 모든 숫자를 [_MonthData] 가 **직접 찍으신 영수증으로**
+  ///    센다.
   ///
   /// 🔴 `_SeasonTrendCard` · `_SeasonSumCard` · `_SeasonNoteCard` 는
-  ///    이 화면에서 **빼달라는 지시**라 그리지 않는다. 클래스는
-  ///    지우지 않고 남겨 두었다 — 같은 부품(`_SeasonCard`,
-  ///    `_SeasonTrendPainter`)을 `TrendDsScreen` 이 쓰고 있다.
-
-  static const List<String> months = [
-    '1월', '2월', '3월', '4월', '5월', '6월', '7월',
-    '8월', '9월', '10월', '11월', '12월',
-  ];
-
+  ///    이 화면에서 쓰지 않는다. 클래스는 지우지 않고 남겨 두었다 —
+  ///    같은 부품(`_SeasonCard`, `_SeasonTrendPainter`)을 `TrendDsScreen`
+  ///    이 쓰고 있다.
   @override
   State<GuideSeasonDsScreen> createState() => _GuideSeasonDsScreenState();
 }
 
 class _GuideSeasonDsScreenState extends State<GuideSeasonDsScreen> {
-  /// 기본값은 **1월 ~ 이번 달**이다. (사장님 지시 2026-12-01)
-  late String _from = '1월';
-  late String _to = '${DateTime.now().month}월';
-
-  /// 0 = 전년 동기, 1 = 올해 월평균.
-  int _basis = 0;
-
-  int _m(String label) => int.parse(label.replaceAll('월', ''));
+  /// 고른 달. 처음 들어오면 **이번 달**이다. null 이면 아직 안 정했다.
+  int? _month;
 
   @override
   Widget build(BuildContext context) {
@@ -2857,12 +2883,14 @@ class _GuideSeasonDsScreenState extends State<GuideSeasonDsScreen> {
     for (final r in rs) {
       if (r.date.year > year) year = r.date.year;
     }
-    var fromM = _m(_from), toM = _m(_to);
-    if (toM < fromM) toM = fromM;          // 거꾸로 고르셨을 때
-    final d = _SeasonData.from(rs, year, fromM, toM, _basis);
+
+    final last = _MonthData._lastMonthOf(rs, year);
+    // 고른 달이 범위를 벗어나면(해가 바뀌는 등) 끝 달로 당긴다.
+    final month = (_month ?? last).clamp(1, last);
+    final d = _MonthData.from(rs, year, month);
 
     return FnShell(
-      navTitle: '시즌 매입 비교',
+      navTitle: '월별 매입',
       bg: FnDs.bg,
       onBack: () => Navigator.of(context).pop(),
       child: ColoredBox(
@@ -2871,46 +2899,133 @@ class _GuideSeasonDsScreenState extends State<GuideSeasonDsScreen> {
           padding: const EdgeInsets.fromLTRB(
               FnDs.pagePad, 14, FnDs.pagePad, FnDs.gapXl),
           children: [
-            const Text(
-              '기간을 설정하면 올해 매입을 전년 동기 또는\n'
-              '올해 월평균과 비교할 수 있어요.',
-              style: FnDs.tsSub,
-            ),
-            const SizedBox(height: FnDs.gapM),
-            _SeasonFilterCard(
-              from: _from,
-              to: _to,
-              basis: _basis,
-              onFrom: (v) => setState(() => _from = v),
-              onTo: (v) => setState(() => _to = v),
-              onBasis: (v) => setState(() => _basis = v),
-            ),
-            const SizedBox(height: FnDs.gapS),
             // 영수증이 한 장도 없으면 빈 칸을 줄줄이 보여 드리지 않는다.
             if (d.isEmpty)
               const _SeasonCard(
-                child: Text('영수증을 찍으면 시즌 비교가 보여요',
+                child: Text('영수증을 찍으면 월별 매입이 보여요',
                     style: FnDs.tsBody),
               )
             else ...[
-              _SeasonTotalCard(d),
+              // ① 고른 달
+              _MonthPickCard(
+                d: d,
+                onMove: (step) => setState(() => _month = month + step),
+              ),
               const SizedBox(height: FnDs.gapS),
-              _SeasonBarsCard(d),
-              const SizedBox(height: FnDs.gapS),
+              // ② 올해 월별 막대
+              _MonthBarsCard(
+                d: d,
+                onPick: (m) => setState(() => _month = m),
+              ),
+              // ③ 품목군별
               if (d.groups.isNotEmpty) ...[
-                _SeasonItemsCard(d),
                 const SizedBox(height: FnDs.gapS),
+                _MonthGroupCard(d),
               ],
-              _SeasonHeatCard(d),
+              // ④ 많이 산 꽃 TOP 3
+              if (d.tops.isNotEmpty) ...[
+                const SizedBox(height: FnDs.gapS),
+                _MonthTopCard(
+                  d: d,
+                  onTapItem: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const PriceDsScreen(),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: FnDs.gapM),
+              // ⑤ 맨 아래 안내
+              const Text('앱에 찍은 영수증 기준이에요', style: FnDs.tsSub),
+              // 🔴 작년 기록이 하나도 없을 때만 한 줄 더. 이미 비교가
+              //    붙어 있는 분께 "쌓이면 비교해 드려요" 라고 하면 이상하다.
+              if (!d.hasPrevYear) ...[
+                const SizedBox(height: FnDs.gap2xs),
+                const Text('작년 기록이 쌓이면 작년 같은 달과 비교해 드려요',
+                    style: FnDs.tsSub),
+              ],
             ],
-            // 🔴 월별 매입 추이 · 합계 · 데이터 분석 세 카드는 사장님
-            //    지시로 **이 화면에서 뻐다.** 같은 내용을 '월별 매입
-            //    추이'(TrendDsScreen) 가 이미 보여 드린다.
           ],
         ),
       ),
     );
   }
+}
+
+/// ① 고른 달 — ‹ 3월 매입 › · 금액 · 비교 한 줄. (#220)
+class _MonthPickCard extends StatelessWidget {
+  const _MonthPickCard({required this.d, required this.onMove});
+
+  final _MonthData d;
+
+  /// −1 = 지난달, +1 = 다음 달.
+  final ValueChanged<int> onMove;
+
+  @override
+  Widget build(BuildContext context) {
+    // 작년 같은 달 기록이 있으면 그쪽을 큰 글씨로 올린다.
+    final headline = d.prevYearLine ?? d.lastMonthLine;
+    final sub = d.prevYearLine == null ? null : d.lastMonthLine;
+
+    return _SeasonCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Row(
+            children: [
+              // 🔴 끝에서는 화살표를 **숨긴다.** 눌리는데 아무 일도
+              //    안 나는 버튼이 제일 답답하다.
+              SizedBox(
+                width: 32,
+                child: d.canGoBack
+                    ? _arrow(Icons.chevron_left_rounded, () => onMove(-1))
+                    : null,
+              ),
+              Expanded(
+                child: Text(
+                  '${d.month}월 매입',
+                  textAlign: TextAlign.center,
+                  style: FnDs.tsSection,
+                ),
+              ),
+              SizedBox(
+                width: 32,
+                child: d.canGoNext
+                    ? _arrow(Icons.chevron_right_rounded, () => onMove(1))
+                    : null,
+              ),
+            ],
+          ),
+          const SizedBox(height: FnDs.gapXs),
+          Text(fnMoneyShort(d.amount), style: FnDs.tsAmount),
+          const SizedBox(height: FnDs.gapXs),
+          Text(
+            headline,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontFamily: FnDs.font,
+              fontSize: FnDs.fontS,
+              fontWeight: FontWeight.w600,
+              color: FnDs.title,
+            ),
+          ),
+          if (sub != null) ...[
+            const SizedBox(height: 2),
+            Text(sub, textAlign: TextAlign.center, style: FnDs.tsSub),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _arrow(IconData icon, VoidCallback onTap) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          height: 32,
+          child: Icon(icon, size: 22, color: FnDs.coral),
+        ),
+      );
 }
 
 /// 카드 공통 껍데기 — 제목 + 선택 부제 + 내용.
@@ -2945,203 +3060,6 @@ class _SeasonCard extends StatelessWidget {
   }
 }
 
-/// 기간·비교 기준 고르기.
-class _SeasonFilterCard extends StatelessWidget {
-  const _SeasonFilterCard({
-    required this.from,
-    required this.to,
-    required this.basis,
-    required this.onFrom,
-    required this.onTo,
-    required this.onBasis,
-  });
-
-  final String from;
-  final String to;
-  final int basis;
-  final ValueChanged<String> onFrom;
-  final ValueChanged<String> onTo;
-  final ValueChanged<int> onBasis;
-
-  @override
-  Widget build(BuildContext context) {
-    return _SeasonCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('시작 월', style: FnDs.tsSub),
-                    const SizedBox(height: 6),
-                    FnCategoryPicker(
-                      value: from,
-                      onTap: () => _pickMonth(context, from, onFrom, '시작 월'),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: FnDs.gapS),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('종료 월', style: FnDs.tsSub),
-                    const SizedBox(height: 6),
-                    FnCategoryPicker(
-                      value: to,
-                      onTap: () => _pickMonth(context, to, onTo, '종료 월'),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: FnDs.gapS),
-          Row(
-            children: [
-              _BasisPill(
-                label: '전년 동기',
-                selected: basis == 0,
-                onTap: () => onBasis(0),
-              ),
-              const SizedBox(width: FnDs.gapXs),
-              _BasisPill(
-                label: '올해 월평균',
-                selected: basis == 1,
-                onTap: () => onBasis(1),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _pickMonth(BuildContext context, String now,
-      ValueChanged<String> onPick, String title) async {
-    final picked = await showFnOptionSheet<String>(
-      context,
-      title: title,
-      selected: now,
-      options: [
-        for (final m in GuideSeasonDsScreen.months)
-          FnSheetOption<String>(value: m, label: m),
-      ],
-    );
-    if (picked != null) onPick(picked);
-  }
-}
-
-/// 비교 기준 알약 버튼.
-class _BasisPill extends StatelessWidget {
-  const _BasisPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? FnDs.coral : FnDs.card,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: selected ? FnDs.coral : FnDs.line),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontFamily: FnDs.font,
-            fontSize: FnDs.fontXs,
-            fontWeight: FontWeight.w700,
-            color: selected ? FnDs.onCoral : FnDs.sub,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 선택 기간 매입 — 가운데 정렬 큰 숫자.
-class _SeasonTotalCard extends StatelessWidget {
-  const _SeasonTotalCard(this.d);
-
-  final _SeasonData d;
-
-  @override
-  Widget build(BuildContext context) {
-    final badge = d.badge;
-    return _SeasonCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          const Text('선택 기간 매입', style: FnDs.tsSub),
-          const SizedBox(height: FnDs.gapXs),
-          // 🔴 비교할 작년 자료가 없으면 배지를 아예 안 띄운다.
-          //    "전년 대비 +0%" 는 거짓말이다.
-          if (badge != null) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: FnDs.coral,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                badge,
-                style: const TextStyle(
-                  fontFamily: FnDs.font,
-                  fontSize: FnDs.fontXs,
-                  fontWeight: FontWeight.w700,
-                  color: FnDs.onCoral,
-                ),
-              ),
-            ),
-            const SizedBox(height: FnDs.gapXs),
-          ],
-          Text(_wonText(d.total), style: FnDs.tsAmount),
-          const SizedBox(height: FnDs.gapM),
-          const Divider(height: 1, thickness: 1, color: FnDs.hair),
-          const SizedBox(height: FnDs.gapS),
-          if (d.canCompare)
-            Row(
-              children: [
-                Expanded(child: Text(d.basisLabel, style: FnDs.tsBody)),
-                Text(
-                  _wonText(d.baseTotal),
-                  style: const TextStyle(
-                    fontFamily: FnDs.font,
-                    fontSize: FnDs.fontM,
-                    fontWeight: FontWeight.w700,
-                    color: FnDs.title,
-                  ),
-                ),
-              ],
-            )
-          else
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text('작년 기록이 쌓이면 비교할 수 있어요',
-                  style: FnDs.tsSub),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 /// 1,234,000원 — 세 자리마다 쉼표.
 String _wonText(num v) {
   final n = v.round().abs().toString();
@@ -3153,52 +3071,76 @@ String _wonText(num v) {
   return '${v < 0 ? '-' : ''}$b원';
 }
 
-/// 기간 비교 — 달마다 두 개씩 묶음 막대.
+/// ② 올해 월별 막대 — 누르면 그 달로 간다. (#220)
 ///
-/// 🔴 그림(CustomPaint)이 아니라 네모를 쌓아 만들었다. 테스트에서 높이를
-///    바로 잴 수 있고, 글꼴 크기를 키워도 안 깨진다.
-class _SeasonBarsCard extends StatelessWidget {
-  const _SeasonBarsCard(this.d);
+/// 🔴 그림(CustomPaint)이 아니라 네모를 쌓아 만들었다. 테스트에서
+///    높이를 바로 잴 수 있고, 글꼴 크기를 키워도 안 깨진다.
+class _MonthBarsCard extends StatelessWidget {
+  const _MonthBarsCard({required this.d, required this.onPick});
 
-  final _SeasonData d;
+  final _MonthData d;
+
+  /// 누른 달(1~12).
+  final ValueChanged<int> onPick;
 
   static const double _h = 120;
 
   @override
   Widget build(BuildContext context) {
-    // 단위 만원. 회색 = 비교 기준(작년 같은 달 또는 올해 월 평균).
+    // 단위 만원.
     final now = [for (final v in d.cur) v / 10000];
-    final base = [for (final v in d.base) v / 10000];
+    final old = [for (final v in d.prev) v / 10000];
     var top = 0.0;
-    for (final v in [...now, ...base]) {
+    for (final v in [...now, if (d.hasPrevYear) ...old]) {
       if (v > top) top = v;
     }
     if (top <= 0) top = 1;
 
     return _SeasonCard(
-      title: '기간 비교',
-      subtitle: '${d.year}년 · ${d.basisLabel} · 단위: 만원',
+      title: '올해 월별 매입',
+      subtitle: '${d.year}년 · 단위: 만 원',
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // 🔴 작년 기록이 하나도 없으면 범례를 띄우지 않는다.
+          //    설명할 막대가 한 종류뿐인데 범례가 있으면 되레 헷갈린다.
+          if (d.hasPrevYear) ...[
+            Row(
+              children: [
+                _legend(FnDs.hair, '작년'),
+                const SizedBox(width: FnDs.gapS),
+                _legend(FnDs.coral, '올해'),
+              ],
+            ),
+            const SizedBox(height: FnDs.gapS),
+          ],
           SizedBox(
             height: _h,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                for (var i = 0; i < d.labels.length; i++)
+                for (var i = 0; i < 12; i++)
                   Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          // 작년 자료가 없으면 회색 막대를 그리지 않는다.
-                          if (d.canCompare) ...[
-                            _bar(base[i] / top, FnDs.hair),
-                            const SizedBox(width: 3),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => onPick(i + 1),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            // 작년 막대는 올해 막대 **왼쪽**에 붙인다.
+                            if (d.hasPrevYear) ...[
+                              _bar(old[i] / top, FnDs.hair),
+                              const SizedBox(width: 2),
+                            ],
+                            _bar(
+                              now[i] / top,
+                              // 고른 달만 진한 코랄, 나머지는 연한 코랄.
+                              i + 1 == d.month ? FnDs.coral : FnDs.coralFaint,
+                            ),
                           ],
-                          _bar(now[i] / top, FnDs.coral),
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -3208,17 +3150,49 @@ class _SeasonBarsCard extends StatelessWidget {
           const SizedBox(height: 6),
           Row(
             children: [
-              for (final m in d.labels)
+              for (var i = 0; i < 12; i++)
                 Expanded(
-                  child: Text(m,
-                      textAlign: TextAlign.center, style: FnDs.tsSub),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onPick(i + 1),
+                    child: Text(
+                      '${i + 1}',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: FnDs.font,
+                        fontSize: FnDs.fontXs,
+                        fontWeight: i + 1 == d.month
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                        color: i + 1 == d.month ? FnDs.coral : FnDs.sub,
+                      ),
+                    ),
+                  ),
                 ),
             ],
           ),
+          const SizedBox(height: FnDs.gapS),
+          const Text('막대를 누르면 그 달을 볼 수 있어요', style: FnDs.tsSub),
         ],
       ),
     );
   }
+
+  Widget _legend(Color c, String label) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(
+              color: c,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(label, style: FnDs.tsSub),
+        ],
+      );
 
   Widget _bar(double ratio, Color color) => Expanded(
         child: Container(
@@ -3232,46 +3206,32 @@ class _SeasonBarsCard extends StatelessWidget {
       );
 }
 
-/// 품목군별 증감.
-class _SeasonItemsCard extends StatelessWidget {
-  const _SeasonItemsCard(this.d);
+/// ③ 고른 달의 품목군별 매입. (#220)
+class _MonthGroupCard extends StatelessWidget {
+  const _MonthGroupCard(this.d);
 
-  final _SeasonData d;
+  final _MonthData d;
 
   @override
   Widget build(BuildContext context) {
     final rows = d.groups;
     return _SeasonCard(
-      title: '품목군별 증감',
+      title: '${d.month}월 품목군별 매입',
       child: Column(
         children: [
           for (var i = 0; i < rows.length; i++) ...[
             if (i > 0) const SizedBox(height: FnDs.gapS),
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        rows[i].$1,
-                        style: const TextStyle(
-                          fontFamily: FnDs.font,
-                          fontSize: FnDs.fontM,
-                          fontWeight: FontWeight.w700,
-                          color: FnDs.title,
-                        ),
-                      ),
-                      // 🔴 작년 같은 기간 자료가 있을 때만 증감을 적는다.
-                      if (rows[i].$3 > 0) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          '전년 대비 ${fnDelta(rows[i].$2 - rows[i].$3, rows[i].$3)}',
-                          style: FnDs.tsSub,
-                        ),
-                      ],
-                    ],
+                  child: Text(
+                    rows[i].$1,
+                    style: const TextStyle(
+                      fontFamily: FnDs.font,
+                      fontSize: FnDs.fontM,
+                      fontWeight: FontWeight.w700,
+                      color: FnDs.title,
+                    ),
                   ),
                 ),
                 Text(
@@ -3283,6 +3243,14 @@ class _SeasonItemsCard extends StatelessWidget {
                     color: FnDs.title,
                   ),
                 ),
+                // 🔴 작년 같은 달 자료가 있을 때만 증감을 적는다.
+                if (rows[i].$3 > 0) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '· 작년보다 ${_shortGap(rows[i].$2 - rows[i].$3)}',
+                    style: FnDs.tsSub,
+                  ),
+                ],
               ],
             ),
           ],
@@ -3290,141 +3258,84 @@ class _SeasonItemsCard extends StatelessWidget {
       ),
     );
   }
+
+  /// `+12만` · `−3,000` — 품목군 줄은 좁아서 '원' 까지 넣으면 밀린다.
+  static String _shortGap(double diff) {
+    if (diff.abs() < 1) return '같아요';
+    final sign = diff > 0 ? '+' : '−';
+    final a = diff.abs().round();
+    if (a >= 10000) return '$sign${(a / 10000).round()}만';
+    return '$sign${_wonText(a).replaceAll('원', '')}';
+  }
 }
 
-/// 성수기 지도 — 진하기로 달을 비교.
-class _SeasonHeatCard extends StatelessWidget {
-  const _SeasonHeatCard(this.d);
+/// ④ 고른 달에 많이 산 꽃 TOP 3. (#220)
+///
+/// 🔴 절화만 센다. 포장지가 'TOP 3 꽃' 에 끼면 말이 안 된다.
+class _MonthTopCard extends StatelessWidget {
+  const _MonthTopCard({required this.d, required this.onTapItem});
 
-  final _SeasonData d;
+  final _MonthData d;
+
+  /// 꽃 이름을 눌렀을 때 — 구매한 꽃값 추이로 간다.
+  final VoidCallback onTapItem;
 
   @override
   Widget build(BuildContext context) {
-    var top = 0.0;
-    for (final v in d.cur) {
-      if (v > top) top = v;
-    }
-
-    // 가장 많이 쓰신 달.
-    var peak = 0;
-    for (var i = 1; i < d.cur.length; i++) {
-      if (d.cur[i] > d.cur[peak]) peak = i;
-    }
-
+    final rows = d.tops;
     return _SeasonCard(
-      title: '성수기 지도',
+      title: '${d.month}월에 많이 산 꽃',
       child: Column(
         children: [
-          Row(
-            children: [
-              for (var i = 0; i < d.labels.length; i++)
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: AspectRatio(
-                      aspectRatio: 1,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          // 진할수록 그 달 매입이 많았다는 뜻. 네 단계로 끊어
-                          // 눈에 확 들어오게 한다.
-                          color: Color.lerp(FnDs.coralFaint, FnDs.coral,
-                              _step(top <= 0 ? 0 : d.cur[i] / top)),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) const SizedBox(height: FnDs.gapS),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTapItem,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      rows[i].$1,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: FnDs.font,
+                        fontSize: FnDs.fontM,
+                        fontWeight: FontWeight.w700,
+                        color: FnDs.title,
                       ),
                     ),
                   ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              for (final m in d.labels)
-                Expanded(
-                  child: Text(m,
-                      textAlign: TextAlign.center, style: FnDs.tsSub),
-                ),
-            ],
-          ),
-          const SizedBox(height: FnDs.gapS),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Text(_note(peak), style: FnDs.tsSub),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 0~1 을 네 단계(0 / 0.33 / 0.66 / 1)로 끊는다.
-  double _step(double r) {
-    if (r >= 0.75) return 1.0;
-    if (r >= 0.5) return 0.66;
-    if (r >= 0.25) return 0.33;
-    return 0.0;
-  }
-
-  /// 셀 수 있는 문장만 잇는다.
-  String _note(int peak) {
-    final lines = <String>['${d.labels[peak]}이 올해 최대 성수기예요.'];
-    // 🔴 작년 같은 달 자료가 있을 때만 비교한다.
-    final was = d.basis == 0 && peak < d.base.length ? d.base[peak] : 0.0;
-    if (was > 0) {
-      final diff = d.cur[peak] - was;
-      lines.add('지난해보다 ${fnDelta(diff, was)} '
-          '${diff >= 0 ? '많이' : '적게'} 썼어요.');
-    }
-    final man = (d.cur[peak] / 10000).round();
-    lines.add('내년 예산은 $man만원 안팎으로 계획해보세요.');
-    return lines.join('\n');
-  }
-}
-
-/// 월별 매입 추이 — 올해 실선, 전년 점선.
-///
-/// 🔴 이 화면에서는 **빼 달라는 지시**라 그리지 않는다. 같은 내용을
-///    '월별 매입 추이'(TrendDsScreen) 가 이미 보여 드린다.
-///    클래스는 지우지 않고 남겨 둔다 — 다시 붙일 때 인자만 넘기면 된다.
-// ignore: unused_element
-class _SeasonTrendCard extends StatelessWidget {
-  const _SeasonTrendCard(this.d);
-
-  final _SeasonData d;
-
-  @override
-  Widget build(BuildContext context) {
-    return _SeasonCard(
-      title: '월별 매입 추이',
-      subtitle: d.hasPrev
-          ? '${d.year}년 실선 · ${d.year - 1}년 점선'
-          : '${d.year}년 실선',
-      child: Column(
-        children: [
-          SizedBox(
-            height: 120,
-            width: double.infinity,
-            child: CustomPaint(
-              painter: _SeasonTrendPainter(
-                now: d.cur,
-                // 작년 자료가 없으면 빈 줄 — 바닥에 점선이 깔리지 않는다.
-                prev: d.hasPrev ? d.base : const <double>[],
+                  const SizedBox(width: FnDs.gapXs),
+                  // 수량 단위는 영수증에 적힌 그대로.
+                  Text(_qty(rows[i].$2, rows[i].$3), style: FnDs.tsSub),
+                  const SizedBox(width: 6),
+                  Text(
+                    _wonText(rows[i].$4),
+                    style: const TextStyle(
+                      fontFamily: FnDs.font,
+                      fontSize: FnDs.fontM,
+                      fontWeight: FontWeight.w700,
+                      color: FnDs.title,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(Icons.chevron_right_rounded,
+                      size: 16, color: FnDs.chevron),
+                ],
               ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              for (final m in d.labels)
-                Expanded(
-                  child: Text(m,
-                      textAlign: TextAlign.center, style: FnDs.tsSub),
-                ),
-            ],
-          ),
+          ],
         ],
       ),
     );
+  }
+
+  /// `12단` — 소수점은 떼고, 단위가 비어 있으면 숫자만.
+  static String _qty(double q, String unit) {
+    final n = q == q.roundToDouble() ? q.round().toString() : q.toString();
+    return unit.isEmpty ? n : '$n$unit';
   }
 }
 
@@ -3495,66 +3406,6 @@ class _SeasonTrendPainter extends CustomPainter {
   @override
   bool shouldRepaint(_SeasonTrendPainter old) =>
       old.now != now || old.prev != prev;
-}
-
-/// 합계 — 올해 / 전년 / 증감.
-///
-/// 🔴 이 화면에서는 **빼 달라는 지시**라 그리지 않는다. 클래스는 남겨 둔다.
-// ignore: unused_element
-class _SeasonSumCard extends StatelessWidget {
-  const _SeasonSumCard(this.d);
-
-  final _SeasonData d;
-
-  @override
-  Widget build(BuildContext context) {
-    return _SeasonCard(
-      child: Column(
-        children: [
-          _row('${d.year}년 ${d.labels.first}~${d.labels.last}',
-              _wonText(d.total),
-              bold: true),
-          if (d.canCompare) ...[
-            const SizedBox(height: FnDs.gapXs),
-            _row(d.basisLabel, _wonText(d.baseTotal)),
-            const SizedBox(height: FnDs.gapS),
-            const Divider(height: 1, thickness: 1, color: FnDs.hair),
-            const SizedBox(height: FnDs.gapS),
-            _row('증감', fnDelta(d.diff, d.baseTotal),
-                bold: true, valueColor: FnDs.coral),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _row(String label, String value,
-      {bool bold = false, Color? valueColor}) {
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            label,
-            style: TextStyle(
-              fontFamily: FnDs.font,
-              fontSize: FnDs.fontS,
-              fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
-              color: bold ? FnDs.title : FnDs.body,
-            ),
-          ),
-        ),
-        Text(
-          value,
-          style: TextStyle(
-            fontFamily: FnDs.font,
-            fontSize: FnDs.fontM,
-            fontWeight: FontWeight.w700,
-            color: valueColor ?? FnDs.title,
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 /// 데이터 분석 — 문장으로 풀어 준다.
