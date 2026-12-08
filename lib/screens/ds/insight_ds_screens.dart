@@ -1844,11 +1844,6 @@ class GuideDsScreen extends StatelessWidget {
   ///    다가오는 사입에 한도가 적혀 있지 않을 때도 이 값을 쓴다.
   static const double defaultBudgetCap = 400000;
 
-  /// 아직 아무 기록도 없을 때 숫자 줄에 넣는 말. (#202)
-  ///
-  /// 🔴 0원·0건으로 적지 않는다. "해 봤는데 0" 처럼 보여서 거짓이 된다.
-  static const String emptyLine = '아직 기록이 없어요 · 시작하기';
-
   @override
   Widget build(BuildContext context) {
     // 사입 리스트가 바뀌면 허브 숫자도 따라 바뀐다.
@@ -1859,53 +1854,53 @@ class GuideDsScreen extends StatelessWidget {
   }
 
   Widget _body(BuildContext context, _GuideData d) {
+    // 🔴 #216 순서는 사장님이 정하셨다. 사입 리스트 → 예산 → 꽃값 →
+    //    메모 → 시즌 → 원가. 손대지 말 것.
     final menu = <_GuideRow>[
-      // 🔴 #209 '이번 주 사입 준비' 바로 아래. 다른 카드와 같은 모양이다.
-      _GuideRow(
-        icon: Icons.timeline_rounded,
-        question: '지난번보다 비싸게 샀을까?',
-        desc: '품목별로 내가 산 꽃값 흐름을 봐요',
-        value: d.price,
-        page: 'price',
-      ),
-      _GuideRow(
-        icon: Icons.show_chart_rounded,
-        question: '작년 이맘때보다 많이 샀을까?',
-        desc: '올해 매입을 작년 같은 달과 비교해요',
-        value: d.season,
-        page: 'season',
-      ),
-      // 🔴 원가 계산기는 결과를 **어디에도 저장하지 않는다.** 그래서 보여 줄
-      //    지난 계산이 없다. 새 저장 위치를 만들지 말라고 하셨으므로(#202)
-      //    여기는 늘 "아직 기록이 없어요" 로 둔다.
-      const _GuideRow(
-        icon: Icons.calculate_outlined,
-        question: '이 상품, 얼마에 팔아야 남을까?',
-        desc: '꽃 조합으로 판매가와 마진을 계산해요',
-        value: null,
-        page: 'cost',
-      ),
-      _GuideRow(
-        icon: Icons.account_balance_wallet_outlined,
-        question: '이번 사입, 예산 안에 들어올까?',
-        desc: '사입 전에 예상 금액을 한도와 비교해요',
-        value: d.budgetLine,
-        ratio: d.hasNext ? d.ratio : null,
-        page: 'budget',
-      ),
       _GuideRow(
         icon: Icons.checklist_rounded,
-        question: '이번 주엔 뭘 사야 하지?',
-        desc: '이번 주에 살 꽃과 부자재를 정리해요',
+        title: '사입 리스트',
+        question: '이번엔 뭘 사야 하지?',
         value: d.hasNext ? d.nextLine : null,
         page: 'saved',
       ),
       _GuideRow(
+        icon: Icons.account_balance_wallet_outlined,
+        title: '예산 검토',
+        question: '이번 사입, 예산 안에 들어올까?',
+        value: d.budgetLine,
+        page: 'budget',
+      ),
+      // 🔴 꽃값 추이와 시즌 비교가 둘 다 꺾은선이라 분간이 안 됐다.
+      //    꽃값은 꽃, 시즌은 달력으로 가른다(#216).
+      _GuideRow(
+        icon: Icons.local_florist_outlined,
+        title: '구매한 꽃값 추이',
+        question: '지난번보다 비싸게 샀을까?',
+        value: d.price,
+        page: 'price',
+      ),
+      _GuideRow(
         icon: Icons.edit_outlined,
+        title: '사입 메모장',
         question: '어떤 꽃으로 제작할지 그려볼까?',
-        desc: '살 꽃을 적고 디자인을 스케치해요',
         value: d.memo,
         page: 'memo',
+      ),
+      _GuideRow(
+        icon: Icons.calendar_month_outlined,
+        title: '시즌 매입 비교',
+        question: '작년 이맘때보다 많이 샀을까?',
+        value: d.season,
+        page: 'season',
+      ),
+      // 🔴 원가 계산기는 보여 줄 지난 계산이 없다. 두 줄로만 둔다.
+      const _GuideRow(
+        icon: Icons.calculate_outlined,
+        title: '원가 계산기',
+        question: '이 상품, 얼마에 팔아야 남을까?',
+        value: null,
+        page: 'cost',
       ),
     ];
 
@@ -1919,11 +1914,11 @@ class GuideDsScreen extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(
               FnDs.pagePad, 18, FnDs.pagePad, FnDs.gapXl),
           children: [
+            // 🔴 맨 위 카드는 늘 예산 검토로 간다. 한도를 고치는 자리가
+            //    거기뿐이라, 사입 리스트로 보내면 한 번 더 헤매신다(#216).
             _GuideBudgetCard(
               data: d,
-              onTap: () => d.hasNext
-                  ? _open(context, 'saved', openId: d.next!.id)
-                  : _open(context, 'budget'),
+              onTap: () => _open(context, 'budget'),
             ),
             const SizedBox(height: FnDs.gapS),
             for (final m in menu) ...[
@@ -1991,11 +1986,31 @@ class GuideDsScreen extends StatelessWidget {
   }
 }
 
-/// 허브가 보여 줄 값들. **이미 저장된 것만 읽는다.** (#202)
+/// 요약 한 줄을 다듬는다. (#216)
+///
+/// 🔴 세 가지를 한다.
+///    ① 단위 뒤의 괄호를 뺀다 — `10,000원/단(묶음)` → `10,000원/단`
+///    ② 체크 표시 `[ ]` · `[x]` 를 `☐` 로 바꾼다
+///    ③ 줄바꿈을 가운뎃점으로 눕힌다 (요약은 **늘 한 줄**이다)
+String? fnGuideSummary(String? raw) {
+  if (raw == null) return null;
+  var s = raw.trim();
+  if (s.isEmpty) return null;
+  // ② 체크 표시. 내용이 있든 없든 네모 하나로 보여 드린다.
+  s = s.replaceAll(RegExp(r'\[\s*[xXvV]?\s*\]'), '☐');
+  // ③ 줄바꿈 → 가운뎃점.
+  s = s.replaceAll(RegExp(r'\s*\n+\s*'), ' · ');
+  // ① 단위 괄호. `/단(묶음)` 처럼 **단위 바로 뒤**에 붙은 것만 뗀다.
+  //    품목 이름의 `(sp)` `(레드)` 는 그대로 둔다 — 다른 꽃이 된다.
+  s = s.replaceAll(RegExp(r'(?<=/[^\s/(]{1,4})\([^)]*\)'), '');
+  return s.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+}
+
+/// 허브가 보여 줄 값들. **이미 저장된 것만 읽는다.** (#202 · #216)
 ///
 /// 🔴 새 저장 위치를 만들지 않았다. 사입 리스트(`PurchaseListService`)와
 ///    영수증(`ReceiptProvider`) 두 곳뿐이다. 셀 수 없는 값은 0 으로 적지
-///    않고 null 로 둔다 — 화면에서 "아직 기록이 없어요" 로 나간다.
+///    않고 null 로 둔다 — 화면에서 그 줄을 아예 숨긴다.
 @immutable
 class _GuideData {
   const _GuideData({
@@ -2008,7 +2023,7 @@ class _GuideData {
 
   const _GuideData.empty()
       : next = null,
-        cap = GuideDsScreen.defaultBudgetCap,
+        cap = 0,
         season = null,
         memo = null,
         price = null;
@@ -2016,7 +2031,11 @@ class _GuideData {
   /// 오늘 이후 가장 가까운, 아직 안 끝난 사입 리스트.
   final PurchaseList? next;
 
-  /// 그 사입의 한도.
+  /// 그 사입에 적어 두신 한도. **적은 적이 없으면 0.**
+  ///
+  /// 🔴 0 일 때 400,000 을 대신 끼워 넣지 않는다(#216). 정하신 적도
+  ///    없는 한도로 "한도까지 13만 원 남았어요" 라고 적으면 거짓말이 된다.
+  ///    그때는 막대 대신 '한도 정하기 ›' 를 보여 드린다.
   final double cap;
 
   /// 시즌 비교 한 줄. 셀 수 없으면 null.
@@ -2029,7 +2048,14 @@ class _GuideData {
   final String? price;
 
   bool get hasNext => next != null;
+
+  /// 한도를 적어 두셨는가.
+  bool get hasCap => cap > 0;
+
   double get planned => next?.plannedTotal ?? 0;
+
+  /// 품목 수.
+  int get count => next?.items.length ?? 0;
 
   /// 막대 채움 0~1.
   double get ratio =>
@@ -2038,23 +2064,19 @@ class _GuideData {
   /// 한도까지 남은 돈. 음수면 넘긴 것.
   double get left => cap - planned;
 
-  static const _wd = ['월', '화', '수', '목', '금', '토', '일'];
+  /// 한도를 넘겼는가.
+  bool get over => hasCap && planned > cap;
 
-  String get _dow => next == null ? '' : _wd[(next!.date.weekday - 1) % 7];
+  /// '3개 품목 · 27만 원'
+  String? get nextLine =>
+      next == null ? null : '$count개 품목 · ${fnMoneyShort(planned)}';
 
-  /// '금요일 사입 예정 · 3개 품목'
-  String get planLine =>
-      next == null ? '' : '$_dow요일 사입 예정 · ${next!.items.length}개 품목';
-
-  /// '금요일 · 3개 품목 · 27만 원'
-  String get nextLine => next == null
-      ? ''
-      : '$_dow요일 · ${next!.items.length}개 품목 · ${fnMoneyShort(planned)}';
-
-  /// '한도 40만 원 중 27만 원'
-  String? get budgetLine => next == null
-      ? null
-      : '한도 ${fnMoneyShort(cap)} 중 ${fnMoneyShort(planned)}';
+  /// '한도 40만 원 중 27만 원' — 한도를 안 정하셨으면 금액만.
+  String? get budgetLine {
+    if (next == null) return null;
+    if (!hasCap) return '예상 ${fnMoneyShort(planned)}';
+    return '한도 ${fnMoneyShort(cap)} 중 ${fnMoneyShort(planned)}';
+  }
 
   static _GuideData build(BuildContext context) {
     // 🔴 게스트는 허브 모양만 본다. 숫자는 전부 "기록 없음". (#202)
@@ -2071,9 +2093,8 @@ class _GuideData {
       if (e.date.isBefore(today)) continue;
       if (next == null || e.date.isBefore(next.date)) next = e;
     }
-    final cap = (next != null && next.budgetCap > 0)
-        ? next.budgetCap
-        : GuideDsScreen.defaultBudgetCap;
+    // 🔴 예산 검토 화면이 쓰는 값을 **그대로 읽기만** 한다.
+    final cap = next?.budgetCap ?? 0;
 
     // ── 시즌 비교: 시즌 화면과 **같은 계산**을 그대로 부른다 ──
     //    허브는 Provider 없이도 떠야 하므로(테스트·미리보기) 못 찾으면 빈 값.
@@ -2084,11 +2105,7 @@ class _GuideData {
       rs = const <ReceiptModel>[];
     }
     final sd = _SeasonData.from(rs, now.year, 1, now.month, 0);
-    final season = sd.isEmpty
-        ? null
-        : (sd.canCompare && sd.baseTotal > 0
-            ? '1~${now.month}월 ${fnDelta(sd.diff, sd.baseTotal)}'
-            : '1~${now.month}월 ${fnMoneyShort(sd.total)}');
+    final season = sd.isEmpty ? null : '올해 매입 ${fnMoneyShort(sd.total)}';
 
     // ── 메모장: 가장 최근에 손댄 메모/스케치 ──
     String? memo;
@@ -2116,54 +2133,41 @@ class _GuideData {
     return _GuideData(
       next: next,
       cap: cap,
-      season: season,
-      memo: memo,
-      price: price,
+      season: fnGuideSummary(season),
+      memo: fnGuideSummary(memo),
+      price: fnGuideSummary(price),
     );
   }
 }
 
-/// 가이드 목록 한 줄에 들어가는 값.
+/// 가이드 목록 한 줄에 들어가는 값. (#216 세 줄)
 @immutable
 class _GuideRow {
   const _GuideRow({
     required this.icon,
+    required this.title,
     required this.question,
-    required this.desc,
     required this.value,
     required this.page,
-    // ignore: unused_element_parameter
-    this.pill,
-    this.ratio,
   });
 
   final IconData icon;
 
-  /// 사장님이 속으로 하실 질문. 굵게.
+  /// 메뉴 이름. 굵게. (`사입 리스트`)
+  final String title;
+
+  /// 사장님이 속으로 하실 질문. 작게 회색.
   final String question;
 
-  /// 이 기능이 해 주는 일. 작게 회색.
-  final String desc;
-
-  /// 숫자 줄. null 이면 '아직 기록이 없어요 · 시작하기'.
+  /// 요약 한 줄. null 이면 **그 줄을 아예 그리지 않는다.**
   final String? value;
-
-  /// 숫자 줄 오른쪽 알약.
-  ///
-  /// 🔴 지금은 아무도 안 넣는다. 원가 계산기가 결과를 저장하게 되면
-  ///    "마진 60%" 가 여기로 들어온다(#202 에서 저장 위치를 새로 만들지
-  ///    말라고 하셔서 자리만 남겨 두었다).
-  final String? pill;
-
-  /// 숫자 줄 아래 작은 막대 0~1. null 이면 안 그린다.
-  final double? ratio;
 
   final String page;
 }
 
 /// 채움 막대 한 줄. 🔴 Stack 이 아니라 Row 로 비율을 나눈다 —
 ///    Stack 은 부모 폭을 모를 때 0 으로 찌그러진다.
-Widget _guideBar(double ratio, double h) {
+Widget _guideBar(double ratio, double h, {Color color = FnDs.coral}) {
   final fill = (ratio.clamp(0.0, 1.0) * 1000).round();
   return ClipRRect(
     borderRadius: BorderRadius.circular(h / 2),
@@ -2171,17 +2175,19 @@ Widget _guideBar(double ratio, double h) {
       height: h,
       child: Row(
         children: [
-          Expanded(flex: fill, child: const ColoredBox(color: FnDs.coral)),
-          Expanded(
-              flex: 1000 - fill,
-              child: const ColoredBox(color: FnDs.coralFaint)),
+          if (fill > 0)
+            Expanded(flex: fill, child: ColoredBox(color: color)),
+          if (fill < 1000)
+            Expanded(
+                flex: 1000 - fill,
+                child: const ColoredBox(color: FnDs.coralFaint)),
         ],
       ),
     ),
   );
 }
 
-/// 맨 위 "이번 주 사입 준비" 카드.
+/// 맨 위 "이번 사입 준비" 카드. (#216 막대 복귀)
 class _GuideBudgetCard extends StatelessWidget {
   const _GuideBudgetCard({required this.data, required this.onTap});
 
@@ -2195,6 +2201,7 @@ class _GuideBudgetCard extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
+        width: double.infinity,
         padding: const EdgeInsets.all(FnDs.cardPad),
         decoration: FnDs.cardDeco(),
         child: Column(
@@ -2207,10 +2214,10 @@ class _GuideBudgetCard extends StatelessWidget {
 
   /// 다가오는 사입이 없을 때. 🔴 0원을 적지 않는다.
   List<Widget> _blank() => const [
-        Text('이번 주 사입 준비', style: FnDs.tsSection),
+        Text('이번 사입 준비', style: FnDs.tsSection),
         SizedBox(height: FnDs.gapXs),
         Text(
-          '이번 주 사입 리스트를 만들어볼까요?',
+          '이번 사입 리스트를 만들어볼까요?',
           style: TextStyle(
             fontFamily: FnDs.font,
             fontSize: FnDs.fontM,
@@ -2224,9 +2231,8 @@ class _GuideBudgetCard extends StatelessWidget {
       ];
 
   List<Widget> _filled(_GuideData d) {
-    final over = d.left < 0;
     return [
-      const Text('이번 주 사입 준비', style: FnDs.tsSection),
+      const Text('이번 사입 준비', style: FnDs.tsSection),
       const SizedBox(height: FnDs.gapS),
       const Text('예상 예산', style: FnDs.tsSub),
       const SizedBox(height: FnDs.gap2xs),
@@ -2243,45 +2249,64 @@ class _GuideBudgetCard extends StatelessWidget {
       const SizedBox(height: FnDs.gapS),
       Row(
         children: [
-          Expanded(
-            child: Text(
-              d.planLine,
-              style: const TextStyle(
-                fontFamily: FnDs.font,
-                fontSize: FnDs.fontS,
-                color: FnDs.title,
-              ),
-            ),
-          ),
-          Text('한도 ${fnMoneyShort(d.cap)}', style: FnDs.tsSub),
+          Expanded(child: Text('${d.count}개 품목', style: FnDs.tsSub)),
+          if (d.hasCap)
+            Text('이번 사입 한도 ${fnMoneyShort(d.cap)}', style: FnDs.tsSub),
         ],
       ),
-      const SizedBox(height: FnDs.gapXs),
-      _guideBar(d.ratio, 8),
-      const SizedBox(height: FnDs.gapXs),
-      Text.rich(
-        TextSpan(
-          style: const TextStyle(
-            fontFamily: FnDs.font,
-            fontSize: FnDs.fontS,
-            fontWeight: FontWeight.w600,
-            color: FnDs.title,
-          ),
-          children: [
-            TextSpan(text: over ? '한도를 ' : '한도까지 '),
-            TextSpan(
-              text: fnMoneyShort(d.left),
-              style: const TextStyle(color: FnDs.coral),
+      // 🔴 한도를 안 정하셨으면 막대를 그리지 않는다. 0 을 바탕으로
+      //    그린 막대는 늘 꽉 차 보여서 "넘었다" 는 착각을 준다.
+      if (d.hasCap) ...[
+        const SizedBox(height: FnDs.gapXs),
+        _guideBar(d.ratio, 8, color: d.over ? FnDs.negative : FnDs.coral),
+        const SizedBox(height: FnDs.gapXs),
+        Text.rich(
+          TextSpan(
+            style: const TextStyle(
+              fontFamily: FnDs.font,
+              fontSize: FnDs.fontS,
+              fontWeight: FontWeight.w600,
+              color: FnDs.title,
             ),
-            TextSpan(text: over ? ' 넘었어요' : ' 남았어요'),
+            children: [
+              TextSpan(text: d.over ? '한도보다 ' : '한도까지 '),
+              TextSpan(
+                text: fnMoneyShort(d.left.abs()),
+                style: TextStyle(color: d.over ? FnDs.negative : FnDs.coral),
+              ),
+              TextSpan(text: d.over ? ' 많아요' : ' 남았어요'),
+            ],
+          ),
+        ),
+      ] else ...[
+        const SizedBox(height: FnDs.gapXs),
+        Row(
+          children: const [
+            Text(
+              '한도 정하기',
+              style: TextStyle(
+                fontFamily: FnDs.font,
+                fontSize: FnDs.fontS,
+                fontWeight: FontWeight.w700,
+                color: FnDs.coral,
+              ),
+            ),
+            SizedBox(width: 2),
+            Icon(Icons.chevron_right_rounded, size: 15, color: FnDs.coral),
           ],
         ),
-      ),
+      ],
     ];
   }
 }
 
-/// 가이드 목록 카드 한 장. 왼쪽 아이콘 + 오른쪽 세 줄 + 오른쪽 끝 화살표.
+/// 가이드 목록 카드 한 장. 왼쪽 아이콘 + 오른쪽 두세 줄 + 오른쪽 끝 화살표.
+///
+/// ```
+///   [아이콘]  사입 리스트                        ›
+///             이번엔 뭘 사야 하지?
+///             3개 품목 · 27만 원
+/// ```
 class _GuideMenuCard extends StatelessWidget {
   const _GuideMenuCard({required this.row, required this.onTap});
 
@@ -2315,7 +2340,7 @@ class _GuideMenuCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    row.question,
+                    row.title,
                     style: const TextStyle(
                       fontFamily: FnDs.font,
                       fontSize: FnDs.fontM,
@@ -2324,28 +2349,23 @@ class _GuideMenuCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: FnDs.gap2xs),
-                  Text(row.desc, style: FnDs.tsSub),
-                  const SizedBox(height: FnDs.gapXs),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          v ?? GuideDsScreen.emptyLine,
-                          style: TextStyle(
-                            fontFamily: FnDs.font,
-                            fontSize: FnDs.fontS,
-                            fontWeight:
-                                v == null ? FontWeight.w400 : FontWeight.w700,
-                            color: v == null ? FnDs.sub : FnDs.title,
-                          ),
-                        ),
-                      ),
-                      if (row.pill != null) _Pill(text: row.pill!),
-                    ],
-                  ),
-                  if (row.ratio != null) ...[
+                  Text(row.question, style: FnDs.tsSub),
+                  // 🔴 보여 줄 것이 없으면 줄을 **그리지 않는다**(#216).
+                  //    "아직 기록이 없어요" 를 여섯 장에 늘어놓으면 빈 앱처럼
+                  //    보인다.
+                  if (v != null) ...[
                     const SizedBox(height: FnDs.gapXs),
-                    _guideBar(row.ratio!, 6),
+                    Text(
+                      v,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: FnDs.font,
+                        fontSize: FnDs.fontS,
+                        fontWeight: FontWeight.w700,
+                        color: FnDs.title,
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -2357,33 +2377,6 @@ class _GuideMenuCard extends StatelessWidget {
                   size: 18, color: FnDs.chevron),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 숫자 줄 오른쪽에 붙는 작은 알약.
-class _Pill extends StatelessWidget {
-  const _Pill({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: FnDs.coralFaint,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(
-          fontFamily: FnDs.font,
-          fontSize: FnDs.fontXs,
-          fontWeight: FontWeight.w700,
-          color: FnDs.coral,
         ),
       ),
     );
@@ -5339,7 +5332,7 @@ class _CostTiersCard extends StatelessWidget {
 /// ```
 ///   [←] 예산 검토
 ///   사입 목록을 적으면 직전 영수증 단가로 예상 예산을 계산해요.
-///   이번 주 한도와 비교해 남은 금액도 확인하세요.
+///   이번 사입 한도와 비교해 남은 금액도 확인하세요.
 ///   ┌ 날짜 [2026.07.24 (금)]  목적 [주말 부케 3건 대비]  ┐ _BudgetHeadCard
 ///   ( 자주 산 품목 6개 )                                   _BudgetFreqRow
 ///   ┌ 사입 리스트 — 품목명/수량/단가 … + 항목 추가        ┐ _BudgetItemsCard
@@ -5604,7 +5597,7 @@ class _GuideBudgetDsScreenState extends State<GuideBudgetDsScreen> {
           children: [
             const Text(
               '사입 목록을 적으면 직전 영수증 단가로 예상 예산을 계산해요.\n'
-              '이번 주 한도와 비교해 남은 금액도 확인하세요.',
+              '이번 사입 한도와 비교해 남은 금액도 확인하세요.',
               style: FnDs.tsSub,
             ),
             const SizedBox(height: FnDs.gapM),
