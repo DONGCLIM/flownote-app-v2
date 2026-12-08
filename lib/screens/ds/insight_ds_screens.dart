@@ -2274,29 +2274,124 @@ class _GuideRow {
   final String page;
 }
 
-/// 채움 막대 한 줄. 🔴 Stack 이 아니라 Row 로 비율을 나눈다 —
-///    Stack 은 부모 폭을 모를 때 0 으로 찌그러진다.
-Widget _guideBar(double ratio, double h, {Color color = FnDs.coral}) {
-  final fill = (ratio.clamp(0.0, 1.0) * 1000).round();
-  return ClipRRect(
-    borderRadius: BorderRadius.circular(h / 2),
-    child: SizedBox(
-      height: h,
-      child: Row(
+/// 채움 막대 한 줄. (#218 다시 만듦)
+///
+/// 🔴 **왜 안 보였나** — 전에는 `SizedBox(height: 8)` 안에 `Row` +
+///    `Expanded` 로 비율을 나눴다. 그런데 이 막대가 들어가는 곳은
+///    `crossAxisAlignment: CrossAxisAlignment.start` 인 `Column` 이다.
+///    그런 `Column` 은 자식에게 **폭을 정해 주지 않는다**(느슨한 제약).
+///    `SizedBox` 는 높이만 붙들고 폭은 자식에게 묻는데, `Row` 는
+///    `Expanded` 뿐이라 \"내가 원하는 폭\" 이 0 이다. → 폭 0 으로 접혀
+///    자리만 비워 둔 채 아무것도 안 그려졌다.
+///
+/// 🔴 그래서 `width: double.infinity` 로 **폭을 먼저 못 박고**,
+///    채움은 `FractionallySizedBox` 로 그 폭의 비율만큼 깐다. 이러면
+///    부모가 폭을 알려 주든 말든 카드 안쪽 전체 폭으로 그려진다.
+class _GuideFillBar extends StatelessWidget {
+  const _GuideFillBar({required this.ratio, this.color = FnDs.coral});
+
+  /// 0~1. 넘겨 받기 전에 이미 잘라서 준다.
+  final double ratio;
+
+  /// 채움 색. 한도를 넘었으면 진한 코랄.
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final f = ratio.isNaN ? 0.0 : ratio.clamp(0.0, 1.0).toDouble();
+    return SizedBox(
+      width: double.infinity,
+      height: 8,
+      child: Stack(
         children: [
-          if (fill > 0)
-            Expanded(flex: fill, child: ColoredBox(color: color)),
-          if (fill < 1000)
-            Expanded(
-                flex: 1000 - fill,
-                child: const ColoredBox(color: FnDs.coralFaint)),
+          // 바탕 — 카드 안쪽 전체 폭.
+          Container(
+            decoration: BoxDecoration(
+              color: FnDs.coralFaint,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+          // 채움 — 왼쪽부터 비율만큼.
+          FractionallySizedBox(
+            widthFactor: f,
+            alignment: Alignment.centerLeft,
+            child: Container(
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
         ],
       ),
-    ),
-  );
+    );
+  }
 }
 
-/// 맨 위 "이번 사입 준비" 카드. (#216 막대 · #217 한도 바로 고치기)
+/// 옛 이름. 예산 검토 화면이 아직 이 이름으로 부른다. (#218)
+Widget _guideBar(double ratio, double h, {Color color = FnDs.coral}) =>
+    _GuideFillBar(ratio: ratio, color: color);
+
+/// 한도 알약. **눌러서 바꿀 수 있다**는 것을 눈에 띄게 한다. (#218)
+///
+/// 🔴 전에는 그냥 회색 글자(`이번 사입 한도 50만 원`)였다. 눌러도
+///    되는지 알 길이 없어서 사장님이 리스트를 열어 고치셨다.
+class _GuideCapPill extends StatelessWidget {
+  const _GuideCapPill({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      // 누르는 자리는 알약보다 넉넉하게. 작은 알약은 손가락이 빗나간다.
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 32),
+        child: Center(
+          widthFactor: 1,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: FnDs.card,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: FnDs.coral, width: 1),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontFamily: FnDs.font,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: FnDs.coral,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.edit_outlined, size: 13, color: FnDs.coral),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 맨 위 "이번 사입 준비" 카드. (#216 막대 · #217 한도 · #218 알약)
+///
+/// ```
+///   이번 사입 준비
+///   예상 예산
+///   24만 원
+///   8개 품목                      ( 한도 50만 원 ✎ )
+///   ▇▇▇▇▇░░░░░
+///   한도까지 26만 원 남았어요
+/// ```
 class _GuideBudgetCard extends StatelessWidget {
   const _GuideBudgetCard({
     required this.data,
@@ -2307,7 +2402,7 @@ class _GuideBudgetCard extends StatelessWidget {
   final _GuideData data;
   final VoidCallback onTap;
 
-  /// 한도 글자를 눌렀을 때. 작은 창이 올라온다.
+  /// 한도 알약을 눌렀을 때. 지금 쓰던 입력 창이 그대로 열린다.
   final VoidCallback onEditCap;
 
   @override
@@ -2328,14 +2423,10 @@ class _GuideBudgetCard extends StatelessWidget {
     );
   }
 
-  /// 한도 글자 / '한도 정하기 ›'. 줄 전체가 아니라 **이 글자만** 눌린다.
-  Widget _capTap(Widget child) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
+  /// 한도 알약 하나. 적어 두신 적이 없으면 '한도 정하기'.
+  Widget _pill(_GuideData d) => _GuideCapPill(
+        label: d.hasCap ? '한도 ${fnMoneyShort(d.cap)}' : '한도 정하기',
         onTap: onEditCap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 2),
-          child: child,
-        ),
       );
 
   /// 다가오는 사입이 없을 때. 🔴 0원을 적지 않는다.
@@ -2355,31 +2446,8 @@ class _GuideBudgetCard extends StatelessWidget {
         const Text('살 꽃과 예산을 적어 두면 여기에서 바로 볼 수 있어요.',
             style: FnDs.tsSub),
         const SizedBox(height: FnDs.gapXs),
-        _capTap(_capLink(data)),
+        _pill(data),
       ];
-
-  /// 한도를 아직 안 정하셨을 때 보여 드리는 한 줄.
-  static Widget _capLink(_GuideData d) {
-    if (d.hasCap) {
-      return Text('이번 사입 한도 ${fnMoneyShort(d.cap)}', style: FnDs.tsSub);
-    }
-    return const Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          '한도 정하기',
-          style: TextStyle(
-            fontFamily: FnDs.font,
-            fontSize: FnDs.fontS,
-            fontWeight: FontWeight.w700,
-            color: FnDs.coral,
-          ),
-        ),
-        SizedBox(width: 2),
-        Icon(Icons.chevron_right_rounded, size: 15, color: FnDs.coral),
-      ],
-    );
-  }
 
   List<Widget> _filled(_GuideData d) {
     return [
@@ -2398,20 +2466,25 @@ class _GuideBudgetCard extends StatelessWidget {
         ),
       ),
       const SizedBox(height: FnDs.gapS),
+      // ④ 왼쪽 품목 수 · 오른쪽 한도 알약
       Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(child: Text('${d.count}개 품목', style: FnDs.tsSub)),
-          _capTap(_capLink(d)),
+          _pill(d),
         ],
       ),
-      // 🔴 한도가 있으면 **늘** 막대를 그린다(#217). 한도 글자와
-      //    막대가 같은 값을 보게 해야 눈으로 바로 맞춰 보신다.
-      //    한도가 없으면 0 으로 나눌 수 없으니 막대를 접는다.
+      // 🔴 ⑤ 한도가 있으면 **늘** 막대를 그린다. 한도 알약과 막대가
+      //    같은 값을 보게 해야 눈으로 바로 맞춰 보신다. 한도가 없으면
+      //    0 으로 나눌 수 없으니 막대와 남은 돈 줄을 함께 접는다.
       if (d.hasCap) ...[
-        const SizedBox(height: FnDs.gapXs),
-        _guideBar(d.ratio, 8, color: d.over ? FnDs.negative : FnDs.coral),
-        const SizedBox(height: FnDs.gapXs),
+        const SizedBox(height: 10),
+        _GuideFillBar(
+          ratio: d.ratio,
+          color: d.over ? FnDs.negative : FnDs.coral,
+        ),
+        const SizedBox(height: 10),
+        // ⑥ 남은 돈 / 넘긴 돈
         Text.rich(
           TextSpan(
             style: const TextStyle(
